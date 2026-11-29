@@ -7,31 +7,90 @@ import {
   ConversationDetailResponse, SummarizeResponse, DuplicateListResponse,
   KnowledgeGraphResponse, CompareDocumentsResponse, DocumentTimelineResponse,
   OrganizeProposalResponse, SavedSearchItem, DashboardOverviewResponse,
-  AnalyticsTelemetryResponse
+  AnalyticsTelemetryResponse,
+  OtpChallengeResponse,
+  AuthSessionResponse,
+  GoogleConnectionStatus,
+  DriveFolderItem,
+  DriveUploadResponse,
+  DriveUploadAuditItem,
+  DriveClientConfig,
 } from '../types';
 
 const BASE_URL = '/api';
 
+let memoryCsrfToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setCsrfToken(token: string | null) {
+  memoryCsrfToken = token;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+function getCookie(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const prefix = `${encodeURIComponent(name)}=`;
+  const parts = document.cookie.split(';');
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
+function getCsrfToken(): string | null {
+  return memoryCsrfToken || getCookie('ferret_csrf');
+}
+
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const method = (options?.method || 'GET').toUpperCase();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options?.headers as Record<string, string> | undefined),
+  };
+
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    const csrf = getCsrfToken();
+    if (csrf) {
+      headers['X-CSRF-Token'] = csrf;
+    }
+  }
+
   const res = await fetch(`${BASE_URL}${url}`, {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options?.headers,
-    },
+    credentials: 'include',
+    headers,
   });
 
   if (!res.ok) {
+    if (res.status === 401 && !url.startsWith('/auth/') && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
     let errorMsg = `HTTP Error ${res.status}`;
     try {
-      const errorData = await res.json();
-      if (errorData.detail) {
-        errorMsg = typeof errorData.detail === 'string' ? errorData.detail : JSON.stringify(errorData.detail);
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const errorData = await res.json();
+        if (errorData.detail) {
+          errorMsg = typeof errorData.detail === 'string' ? errorData.detail : JSON.stringify(errorData.detail);
+        }
       }
     } catch {
       // ignore
     }
-    throw new Error(errorMsg);
+    const err = new Error(errorMsg) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(`Unexpected non-JSON response from ${BASE_URL}${url} (HTTP ${res.status}). Ensure the backend server is restarted and up to date.`);
   }
 
   return res.json();
@@ -466,5 +525,112 @@ export const api = {
 
   getTelemetry: (): Promise<AnalyticsTelemetryResponse> => {
     return fetchJson<AnalyticsTelemetryResponse>('/analytics/telemetry');
+  },
+
+  // Authentication & Email OTP
+  signup: (params: { full_name: string; email: string; password: string }): Promise<OtpChallengeResponse> => {
+    return fetchJson<OtpChallengeResponse>('/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  login: (params: { email: string; password: string }): Promise<OtpChallengeResponse> => {
+    return fetchJson<OtpChallengeResponse>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  verifyOtp: async (params: { challenge_token: string; code: string }): Promise<AuthSessionResponse> => {
+    const res = await fetchJson<AuthSessionResponse>('/auth/otp/verify', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    if (res.csrf_token) {
+      setCsrfToken(res.csrf_token);
+    }
+    return res;
+  },
+
+  resendOtp: (challenge_token: string): Promise<OtpChallengeResponse> => {
+    return fetchJson<OtpChallengeResponse>('/auth/otp/resend', {
+      method: 'POST',
+      body: JSON.stringify({ challenge_token }),
+    });
+  },
+
+  logout: async (): Promise<{ ok: boolean; message: string }> => {
+    const res = await fetchJson<{ ok: boolean; message: string }>('/auth/logout', {
+      method: 'POST',
+    });
+    setCsrfToken(null);
+    return res;
+  },
+
+  getMe: async (): Promise<AuthSessionResponse> => {
+    const res = await fetchJson<AuthSessionResponse>('/auth/me');
+    if (res.csrf_token) {
+      setCsrfToken(res.csrf_token);
+    }
+    return res;
+  },
+
+  getAuthProviders: (): Promise<{ google_enabled: boolean }> => {
+    return fetchJson<{ google_enabled: boolean }>('/auth/providers');
+  },
+
+  startGoogleLogin: (nextPath: string = '/'): Promise<{ auth_url: string }> => {
+    return fetchJson<{ auth_url: string }>(
+      `/auth/google/start?next=${encodeURIComponent(nextPath)}`
+    );
+  },
+
+  // Google OAuth & Connected Accounts
+  startGoogleOAuth: (redirect_after: string = '/connected-accounts'): Promise<{ auth_url: string }> => {
+    return fetchJson<{ auth_url: string }>(
+      `/oauth/google/start?redirect_after=${encodeURIComponent(redirect_after)}`
+    );
+  },
+
+  getGoogleStatus: (): Promise<GoogleConnectionStatus> => {
+    return fetchJson<GoogleConnectionStatus>('/oauth/google/status');
+  },
+
+  disconnectGoogle: (): Promise<{ ok: boolean; disconnected: boolean; message: string }> => {
+    return fetchJson<{ ok: boolean; disconnected: boolean; message: string }>('/oauth/google/disconnect', {
+      method: 'POST',
+    });
+  },
+
+  // Google Drive Folders & Uploads
+  getDriveConfig: (): Promise<DriveClientConfig> => {
+    return fetchJson<DriveClientConfig>('/drive/config');
+  },
+
+  listDriveFolders: (): Promise<DriveFolderItem[]> => {
+    return fetchJson<DriveFolderItem[]>('/drive/folders');
+  },
+
+  createDriveFolder: (name: string, parent_id?: string): Promise<DriveFolderItem> => {
+    return fetchJson<DriveFolderItem>('/drive/folders', {
+      method: 'POST',
+      body: JSON.stringify({ name, parent_id }),
+    });
+  },
+
+  uploadToDrive: (params: {
+    file_ids: number[];
+    folder_id?: string;
+    folder_name?: string;
+  }): Promise<DriveUploadResponse> => {
+    return fetchJson<DriveUploadResponse>('/drive/upload', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  getDriveUploadHistory: (limit: number = 50): Promise<DriveUploadAuditItem[]> => {
+    return fetchJson<DriveUploadAuditItem[]>(`/drive/uploads?limit=${limit}`);
   },
 };

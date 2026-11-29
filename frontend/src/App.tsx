@@ -14,6 +14,7 @@ import { ComparisonPage } from './pages/ComparisonPage';
 import { TimelinePage } from './pages/TimelinePage';
 import { StatusPage } from './pages/StatusPage';
 import { CloudSyncPage } from './pages/CloudSyncPage';
+import { ConnectedAccountsPage } from './pages/ConnectedAccountsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { AuthPage } from './pages/AuthPage';
 import { OnboardingPage } from './pages/OnboardingPage';
@@ -22,7 +23,9 @@ import { SettingsModal } from './components/SettingsModal';
 import { DocumentPreviewModal } from './components/DocumentPreviewModal';
 import { DocumentDetailsDrawer } from './components/DocumentDetailsDrawer';
 import { CommandPalette } from './components/CommandPalette';
-import { api } from './api/client';
+import { BrandLoading } from './components/BrandLoading';
+import { api, setUnauthorizedHandler } from './api/client';
+import { AuthSessionResponse, UserProfile } from './types';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -47,6 +50,7 @@ type TabId =
   | 'timeline'
   | 'status'
   | 'sync'
+  | 'connected-accounts'
   | 'analytics'
   | 'login'
   | 'signup'
@@ -69,6 +73,7 @@ const VALID_TABS: Record<string, TabId> = {
   timeline: 'timeline',
   status: 'status',
   sync: 'sync',
+  'connected-accounts': 'connected-accounts',
   analytics: 'analytics',
   login: 'login',
   signup: 'signup',
@@ -77,36 +82,107 @@ const VALID_TABS: Record<string, TabId> = {
   '404': '404',
 };
 
+const PUBLIC_AUTH_TABS = new Set<TabId>(['login', 'signup', 'reset-password']);
+
 const getTabFromPath = (): TabId => {
   const segment = window.location.pathname.replace(/^\//, '').toLowerCase();
   if (!segment) return 'overview';
   return VALID_TABS[segment] || '404';
 };
 
+const getSafeNextPath = (): string | null => {
+  const params = new URLSearchParams(window.location.search);
+  const next = params.get('next');
+  if (!next || !next.startsWith('/') || next.startsWith('//')) {
+    return null;
+  }
+  return next;
+};
+
 const MainApplication: React.FC = () => {
   const [activeTab, setActiveTabState] = useState<TabId>(getTabFromPath);
+  const [authStatus, setAuthStatus] = useState<'checking' | 'authenticated' | 'unauthenticated'>('checking');
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [previewFileId, setPreviewFileId] = useState<number | null>(null);
   const [detailsFileId, setDetailsFileId] = useState<number | null>(null);
   const [pendingQuery, setPendingQuery] = useState<string | undefined>(undefined);
 
-  const setActiveTab = useCallback((tab: string) => {
+  const setActiveTab = useCallback((tab: string, searchParams?: string) => {
     const valid = VALID_TABS[tab] || 'overview';
     setActiveTabState(valid);
-    const targetPath = valid === 'overview' ? '/' : `/${valid}`;
-    if (window.location.pathname !== targetPath) {
+    const basePath = valid === 'overview' ? '/' : `/${valid}`;
+    const targetPath = searchParams ? `${basePath}${searchParams}` : basePath;
+    if (window.location.pathname + window.location.search !== targetPath) {
       window.history.pushState({ tab: valid }, '', targetPath);
     }
   }, []);
 
+  const redirectToLogin = useCallback(() => {
+    const currentPath = window.location.pathname + window.location.search;
+    const currentTab = getTabFromPath();
+    if (!PUBLIC_AUTH_TABS.has(currentTab)) {
+      const nextParam = currentPath && currentPath !== '/' ? `?next=${encodeURIComponent(currentPath)}` : '';
+      setActiveTab('login', nextParam);
+    }
+  }, [setActiveTab]);
+
+  // Verify existing session on boot
+  useEffect(() => {
+    let mounted = true;
+    const checkSession = async () => {
+      try {
+        const session = await api.getMe();
+        if (!mounted) return;
+        setCurrentUser(session.user);
+        setAuthStatus('authenticated');
+        if (PUBLIC_AUTH_TABS.has(getTabFromPath())) {
+          const nextPath = getSafeNextPath();
+          if (nextPath) {
+            window.history.replaceState({}, '', nextPath);
+            setActiveTabState(getTabFromPath());
+          } else {
+            setActiveTab('overview');
+          }
+        }
+      } catch {
+        if (!mounted) return;
+        setCurrentUser(null);
+        setAuthStatus('unauthenticated');
+        redirectToLogin();
+      }
+    };
+
+    void checkSession();
+    return () => {
+      mounted = false;
+    };
+  }, [redirectToLogin, setActiveTab]);
+
+  // Global 401 handler
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setCurrentUser(null);
+      setAuthStatus('unauthenticated');
+      queryClient.clear();
+      redirectToLogin();
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [redirectToLogin]);
+
   useEffect(() => {
     const handlePopState = () => {
-      setActiveTabState(getTabFromPath());
+      const tab = getTabFromPath();
+      if (authStatus === 'unauthenticated' && !PUBLIC_AUTH_TABS.has(tab)) {
+        redirectToLogin();
+        return;
+      }
+      setActiveTabState(tab);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [authStatus, redirectToLogin]);
 
   // Dismiss brand splash screen once application mounts
   useEffect(() => {
@@ -115,8 +191,9 @@ const MainApplication: React.FC = () => {
     }
   }, []);
 
-  // Global keyboard shortcut: Ctrl+K or Cmd+K
+  // Global keyboard shortcut: Ctrl+K or Cmd+K (only when authenticated)
   useEffect(() => {
+    if (authStatus !== 'authenticated') return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
         e.preventDefault();
@@ -125,32 +202,63 @@ const MainApplication: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [authStatus]);
 
-  // Health and background status polling
+  const isAuthenticated = authStatus === 'authenticated';
+
+  // Health and background status polling (only active when authenticated)
   const { data: health } = useQuery({
     queryKey: ['systemHealth'],
     queryFn: () => api.getHealth(),
     refetchInterval: 5000,
+    enabled: isAuthenticated,
   });
 
   const { data: indexStatus, refetch: refetchStatus } = useQuery({
     queryKey: ['indexStatus'],
     queryFn: () => api.getIndexStatus(),
     refetchInterval: 3000,
+    enabled: isAuthenticated,
   });
 
   const { data: folders = [], refetch: refetchFolders } = useQuery({
     queryKey: ['foldersList'],
     queryFn: () => api.getFolders(),
     refetchInterval: 5000,
+    enabled: isAuthenticated,
   });
 
   const { data: syncStats } = useQuery({
     queryKey: ['syncStatsGlobal'],
     queryFn: () => api.getSyncStatus(),
     refetchInterval: 10000,
+    enabled: isAuthenticated,
   });
+
+  const handleAuthenticated = (session: AuthSessionResponse) => {
+    setCurrentUser(session.user);
+    setAuthStatus('authenticated');
+    queryClient.invalidateQueries();
+    const nextPath = getSafeNextPath();
+    if (nextPath) {
+      window.history.pushState({}, '', nextPath);
+      setActiveTabState(getTabFromPath());
+    } else {
+      setActiveTab('overview');
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // ignore
+    }
+    setCurrentUser(null);
+    setAuthStatus('unauthenticated');
+    queryClient.clear();
+    setActiveTab('login');
+  };
 
   const handleRepeatSearch = (queryText: string) => {
     setPendingQuery(queryText);
@@ -165,6 +273,36 @@ const MainApplication: React.FC = () => {
     setDetailsFileId(fileId);
   };
 
+  if (authStatus === 'checking') {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center">
+        <BrandLoading
+          message="Verifying session..."
+          submessage="Checking authentication status"
+          size={56}
+        />
+      </div>
+    );
+  }
+
+  // Unauthenticated gate: render only Login / Signup / Reset Password
+  if (!isAuthenticated) {
+    const authMode: 'login' | 'signup' | 'reset-password' =
+      activeTab === 'signup'
+        ? 'signup'
+        : activeTab === 'reset-password'
+        ? 'reset-password'
+        : 'login';
+
+    return (
+      <AuthPage
+        initialMode={authMode}
+        onAuthenticated={handleAuthenticated}
+        onModeChange={(newMode) => setActiveTab(newMode, window.location.search)}
+      />
+    );
+  }
+
   return (
     <>
       <AppLayout
@@ -172,6 +310,8 @@ const MainApplication: React.FC = () => {
         onSelectTab={setActiveTab}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+        onLogout={handleLogout}
+        user={currentUser}
         health={health}
         syncStats={syncStats}
         totalDocuments={indexStatus?.total_files ?? 0}
@@ -207,6 +347,7 @@ const MainApplication: React.FC = () => {
           <DocumentsLibraryPage
             onOpenPreview={handleOpenPreview}
             onOpenDetails={handleOpenDetails}
+            onNavigateToConnectedAccounts={() => setActiveTab('connected-accounts')}
           />
         )}
 
@@ -269,20 +410,12 @@ const MainApplication: React.FC = () => {
           <CloudSyncPage />
         )}
 
+        {activeTab === 'connected-accounts' && (
+          <ConnectedAccountsPage />
+        )}
+
         {activeTab === 'analytics' && (
           <AnalyticsPage />
-        )}
-
-        {activeTab === 'login' && (
-          <AuthPage initialMode="login" onNavigateHome={() => setActiveTab('overview')} />
-        )}
-
-        {activeTab === 'signup' && (
-          <AuthPage initialMode="signup" onNavigateHome={() => setActiveTab('overview')} />
-        )}
-
-        {activeTab === 'reset-password' && (
-          <AuthPage initialMode="reset-password" onNavigateHome={() => setActiveTab('overview')} />
         )}
 
         {activeTab === 'onboarding' && (

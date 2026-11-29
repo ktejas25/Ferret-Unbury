@@ -33,6 +33,7 @@ wheels/
 data/*.bin
 data/*.pkl
 data/*.db*
+backend/data/*.db*
 data/backups/*
 data/logs/*
 data/vector_index/*

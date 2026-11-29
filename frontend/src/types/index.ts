@@ -414,3 +414,100 @@ export interface AnalyticsTelemetryResponse {
   zero_result_queries: HistoryResponse;
   diagnostics: Record<string, any>;
 }
+
+// -------------------------------------------------------------
+// Authentication, Email OTP & Google Drive Types
+// -------------------------------------------------------------
+export interface UserProfile {
+  id: number;
+  email: string;
+  full_name: string;
+  created_at?: string | null;
+}
+
+export interface OtpChallengeResponse {
+  ok: boolean;
+  requires_otp: boolean;
+  challenge_token: string;
+  email: string;
+  expires_in_seconds: number;
+  resend_cooldown_seconds: number;
+  message: string;
+}
+
+export interface AuthSessionResponse {
+  authenticated: boolean;
+  user: UserProfile;
+  csrf_token: string;
+  message?: string | null;
+}
+
+export interface DriveQuotaInfo {
+  limit_bytes?: number | null;
+  usage_bytes: number;
+  usage_in_drive_bytes: number;
+  usage_in_trash_bytes: number;
+  free_bytes?: number | null;
+  unlimited: boolean;
+}
+
+export interface GoogleConnectionStatus {
+  connected: boolean;
+  status: 'connected' | 'revoked' | 'expired' | 'disconnected';
+  google_account_email?: string | null;
+  scopes: string[];
+  connected_at?: string | null;
+  updated_at?: string | null;
+  needs_reconnect: boolean;
+  error_message?: string | null;
+  quota?: DriveQuotaInfo | null;
+}
+
+export interface DriveFolderItem {
+  id: string;
+  name: string;
+  is_default: boolean;
+  created_time?: string | null;
+}
+
+export interface DriveUploadFileResult {
+  file_id: number;
+  filename: string;
+  size_bytes: number;
+  status: 'succeeded' | 'failed';
+  drive_file_id?: string | null;
+  drive_folder_id?: string | null;
+  drive_folder_name?: string | null;
+  web_view_link?: string | null;
+  error_message?: string | null;
+}
+
+export interface DriveUploadResponse {
+  ok: boolean;
+  results: DriveUploadFileResult[];
+  succeeded_count: number;
+  failed_count: number;
+}
+
+export interface DriveUploadAuditItem {
+  id: number;
+  file_id?: number | null;
+  filename: string;
+  mime_type?: string | null;
+  size_bytes: number;
+  drive_folder_id?: string | null;
+  drive_folder_name?: string | null;
+  drive_file_id?: string | null;
+  status: 'pending' | 'uploading' | 'succeeded' | 'failed';
+  error_message?: string | null;
+  created_at: string;
+}
+
+export interface DriveClientConfig {
+  default_folder_name: string;
+  max_file_size_bytes: number;
+  blocked_extensions: string[];
+  picker_enabled: boolean;
+  picker_api_key?: string | null;
+  google_client_id?: string | null;
+}

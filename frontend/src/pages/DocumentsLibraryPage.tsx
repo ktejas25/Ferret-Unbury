@@ -3,21 +3,24 @@ import { useQuery } from '@tanstack/react-query';
 import {
   LayoutGrid, List, Table, Filter, ArrowUpDown, Search, Star,
   Eye, ExternalLink, Tag, Bookmark, Download, RefreshCw,
-  Folder, Calendar, CheckSquare, Square, MoreHorizontal, FileText, Files
+  Folder, Calendar, CheckSquare, Square, MoreHorizontal, FileText, Files, HardDrive
 } from 'lucide-react';
 import { api } from '../api/client';
 import { DocumentItem, DocumentListResponse, TagItem, CollectionItem } from '../types';
 import { BrandLoading } from '../components/BrandLoading';
 import { BrandEmptyState } from '../components/BrandEmptyState';
+import { SaveToDriveModal } from '../components/SaveToDriveModal';
 
 interface DocumentsLibraryPageProps {
   onOpenPreview: (fileId: number) => void;
   onOpenDetails: (fileId: number) => void;
+  onNavigateToConnectedAccounts?: () => void;
 }
 
 export const DocumentsLibraryPage: React.FC<DocumentsLibraryPageProps> = ({
   onOpenPreview,
   onOpenDetails,
+  onNavigateToConnectedAccounts,
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'list' | 'table'>('grid');
   const [page, setPage] = useState(1);
@@ -31,8 +34,9 @@ export const DocumentsLibraryPage: React.FC<DocumentsLibraryPageProps> = ({
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [selectedTagId, setSelectedTagId] = useState<number | undefined>(undefined);
 
-  // Bulk Selection
+  // Bulk Selection & Save to Drive Modal
   const [selectedFileIds, setSelectedFileIds] = useState<number[]>([]);
+  const [isDriveModalOpen, setIsDriveModalOpen] = useState(false);
 
   // Fetch Tags and Folders for filtering
   const { data: tags = [] } = useQuery<TagItem[]>({
@@ -277,8 +281,15 @@ export const DocumentsLibraryPage: React.FC<DocumentsLibraryPageProps> = ({
 
           <div className="flex items-center gap-2">
             <button
+              onClick={() => setIsDriveModalOpen(true)}
+              className="px-3 py-1.5 bg-violet-600 hover:bg-violet-500 border border-violet-500/60 rounded-lg flex items-center gap-1.5 transition text-white font-semibold shadow-sm"
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              <span>Save to Google Drive</span>
+            </button>
+            <button
               onClick={handleExportMetadata}
-              className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg flex items-center gap-1.5 transition text-slate-300 hover:text-white"
+              className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg flex items-center gap-1.5 transition text-slate-300 hover:text-white"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export Metadata</span>
@@ -553,6 +564,13 @@ export const DocumentsLibraryPage: React.FC<DocumentsLibraryPageProps> = ({
           </div>
         </div>
       )}
+
+      <SaveToDriveModal
+        isOpen={isDriveModalOpen}
+        onClose={() => setIsDriveModalOpen(false)}
+        selectedDocuments={documents.filter((d) => selectedFileIds.includes(d.id))}
+        onNavigateToConnectedAccounts={onNavigateToConnectedAccounts}
+      />
     </div>
   );
 };

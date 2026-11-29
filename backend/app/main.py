@@ -6,9 +6,10 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.config import settings
+from app.core.auth_middleware import SessionAuthMiddleware
 from app.db.connection import init_database
 from app.core.metadata_store import metadata_store
 from app.core.vector_index import vector_index_manager
@@ -16,7 +17,8 @@ from app.core.watcher import watcher_manager
 from app.core.worker import indexing_worker
 from app.routes import (
     search_router, index_router, history_router, system_router, sync_router,
-    document_router, collection_router, assistant_router, discovery_router, analytics_router
+    document_router, collection_router, assistant_router, discovery_router, analytics_router,
+    auth_router, google_oauth_router, google_drive_router
 )
 
 logging.basicConfig(
@@ -71,21 +73,30 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS configuration restricted to local origins
+# Session authentication & CSRF middleware (runs inside CORS)
+app.add_middleware(SessionAuthMiddleware)
+
+# CORS configuration restricted to configured local/frontend origins
+_allowed_origins = list({
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8420",
+    "http://127.0.0.1:8420",
+    settings.APP_BASE_URL,
+    settings.FRONTEND_BASE_URL,
+})
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:8420",
-        "http://127.0.0.1:8420",
-    ],
+    allow_origins=_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # Include API Routers
+app.include_router(auth_router)
+app.include_router(google_oauth_router)
+app.include_router(google_drive_router)
 app.include_router(search_router)
 app.include_router(index_router)
 app.include_router(history_router)
@@ -135,6 +146,8 @@ if index_file.exists():
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": f"Endpoint not found: /{full_path}"})
         file_path = static_dir / full_path
         if file_path.exists() and file_path.is_file():
             return FileResponse(str(file_path))

@@ -258,3 +258,89 @@ def init_database() -> None:
         logger.info("Platform enhancements schema (003) initialized successfully.")
     except Exception as e:
         logger.error(f"Failed executing platform enhancements migration: {e}")
+
+    # Apply auth, OTP, sessions, OAuth, and Google Drive migration 004
+    auth_sql_path = os.path.join(migrations_dir, "004_auth_and_drive.sql")
+    if os.path.exists(auth_sql_path):
+        try:
+            with open(auth_sql_path, "r", encoding="utf-8") as f:
+                auth_sql = f.read()
+            raw_conn = get_raw_connection()
+            with raw_conn.cursor() as cur:
+                for stmt in auth_sql.split(";"):
+                    lines = [l for l in stmt.split("\n") if not l.strip().startswith("--")]
+                    clean = "\n".join(lines).strip()
+                    if clean:
+                        cur.execute(clean)
+            raw_conn.close()
+            logger.info("Auth and Google Drive schema (004) initialized successfully.")
+        except Exception as e:
+            logger.error(f"Failed executing auth and Drive migration (004): {e}")
+
+    # Apply Google login migration 005 idempotently
+    try:
+        raw_conn = get_raw_connection()
+        with raw_conn.cursor() as cur:
+            # 1. Update users table for Google OIDC login
+            cur.execute(
+                """
+                SELECT COLUMN_NAME, IS_NULLABLE
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'users';
+                """,
+                (settings.MYSQL_DATABASE,),
+            )
+            user_cols = {r["COLUMN_NAME"]: r for r in cur.fetchall()}
+
+            if user_cols.get("password_hash", {}).get("IS_NULLABLE") == "NO":
+                cur.execute("ALTER TABLE `users` MODIFY COLUMN `password_hash` VARCHAR(255) NULL;")
+
+            for col_name, col_def in [
+                ("google_sub", "VARCHAR(255) NULL"),
+                ("auth_provider", "VARCHAR(32) NOT NULL DEFAULT 'local'"),
+                ("avatar_url", "VARCHAR(512) NULL"),
+            ]:
+                if col_name not in user_cols:
+                    cur.execute(f"ALTER TABLE `users` ADD COLUMN `{col_name}` {col_def};")
+
+            cur.execute(
+                """
+                SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'users' AND INDEX_NAME = 'uq_users_google_sub';
+                """,
+                (settings.MYSQL_DATABASE,),
+            )
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE `users` ADD UNIQUE KEY `uq_users_google_sub` (`google_sub`);")
+
+            # 2. Update oauth_states table to allow pre-login state records (user_id NULL) + flow_type
+            cur.execute(
+                """
+                SELECT CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'oauth_states' AND CONSTRAINT_NAME = 'fk_oauth_state_user';
+                """,
+                (settings.MYSQL_DATABASE,),
+            )
+            if cur.fetchone():
+                cur.execute("ALTER TABLE `oauth_states` DROP FOREIGN KEY `fk_oauth_state_user`;")
+
+            cur.execute(
+                """
+                SELECT COLUMN_NAME, IS_NULLABLE
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'oauth_states';
+                """,
+                (settings.MYSQL_DATABASE,),
+            )
+            state_cols = {r["COLUMN_NAME"]: r for r in cur.fetchall()}
+
+            if state_cols.get("user_id", {}).get("IS_NULLABLE") == "NO":
+                cur.execute("ALTER TABLE `oauth_states` MODIFY COLUMN `user_id` BIGINT UNSIGNED NULL;")
+
+            if "flow_type" not in state_cols:
+                cur.execute("ALTER TABLE `oauth_states` ADD COLUMN `flow_type` VARCHAR(32) NOT NULL DEFAULT 'drive_connect' AFTER `provider`;")
+
+        raw_conn.close()
+        logger.info("Google login schema (005) initialized successfully.")
+    except Exception as e:
+        logger.error(f"Failed executing Google login migration (005): {e}")

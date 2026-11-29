@@ -4,15 +4,17 @@ import {
   Compass, Search, Activity, Files, Star, Bookmark, Copy,
   Sparkles, Network, GitCompare, Calendar, FolderGit2, Cloud,
   BarChart3, Settings, ShieldCheck, Database, Cpu, Menu, X,
-  ChevronLeft, ChevronRight, Terminal, RefreshCw
+  ChevronLeft, ChevronRight, Terminal, RefreshCw, Link2, LogOut, User
 } from 'lucide-react';
-import { HealthStatus, SyncStats } from '../types';
+import { HealthStatus, SyncStats, UserProfile } from '../types';
 
 interface AppLayoutProps {
   currentTab: string;
   onSelectTab: (tab: string) => void;
   onOpenSettings: () => void;
   onOpenCommandPalette: () => void;
+  onLogout?: () => void;
+  user?: UserProfile | null;
   health?: HealthStatus;
   syncStats?: SyncStats;
   totalDocuments?: number;
@@ -24,6 +26,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   onSelectTab,
   onOpenSettings,
   onOpenCommandPalette,
+  onLogout,
+  user,
   health,
   syncStats,
   totalDocuments = 0,
@@ -86,6 +90,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           icon: Cloud,
           description: 'Edge Worker & D1 synchronization',
           badge: syncStats?.is_connected ? 'Connected' : 'Local',
+        },
+        {
+          id: 'connected-accounts',
+          label: 'Connected Accounts',
+          icon: Link2,
+          description: 'Google Drive OAuth & storage quota',
         },
         { id: 'analytics', label: 'Analytics & Diagnostics', icon: BarChart3, description: 'Hardware & deep health telemetry' },
       ],
@@ -406,8 +416,15 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             </div>
           </div>
 
-          {/* Right: Telemetry / Status Pill */}
-          <div className="flex items-center shrink-0">
+          {/* Right: User Account, Sign Out & Telemetry Pill */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            {user && (
+              <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300">
+                <User className="w-3.5 h-3.5 text-violet-400" />
+                <span className="max-w-[160px] truncate">{user.email}</span>
+              </div>
+            )}
+
             {/* Sync / Environment Mode Status Badge */}
             <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 border border-slate-800 text-[11px] font-mono text-slate-400 shadow-sm">
               <span
@@ -417,6 +434,17 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               />
               <span>{syncStats?.is_connected ? 'Cloud Synced' : 'Desktop Mode'}</span>
             </div>
+
+            {onLogout && (
+              <button
+                onClick={onLogout}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 hover:bg-rose-950/50 border border-slate-800 hover:border-rose-700/60 text-[11px] text-slate-300 hover:text-rose-200 transition"
+                title="Sign out"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Sign Out</span>
+              </button>
+            )}
           </div>
         </header>
 

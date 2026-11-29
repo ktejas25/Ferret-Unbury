@@ -8,6 +8,9 @@ from app.routes.collection_routes import router as collection_router
 from app.routes.assistant_routes import router as assistant_router
 from app.routes.discovery_routes import router as discovery_router
 from app.routes.analytics_routes import router as analytics_router
+from app.routes.auth_routes import router as auth_router
+from app.routes.google_oauth_routes import router as google_oauth_router
+from app.routes.google_drive_routes import router as google_drive_router
 
 __all__ = [
     "search_router",
@@ -19,5 +22,8 @@ __all__ = [
     "collection_router",
     "assistant_router",
     "discovery_router",
-    "analytics_router"
+    "analytics_router",
+    "auth_router",
+    "google_oauth_router",
+    "google_drive_router",
 ]
