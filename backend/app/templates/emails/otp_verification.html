@@ -1,0 +1,48 @@
+{% extends "base_email.html" %}
+
+{% block title %}Your Ferret-Unbury Login Verification Code{% endblock %}
+{% block header_badge %}ACCESS KEY{% endblock %}
+
+{% block content %}
+  <div style="font-family:'Courier New',Courier,monospace;font-size:11px;font-weight:700;letter-spacing:0.12em;color:#6366F1;text-transform:uppercase;margin-bottom:10px;">
+    ONE-TIME VERIFICATION
+  </div>
+  <h1 style="margin:0 0 18px 0;font-size:24px;font-weight:800;line-height:1.25;color:#111827;letter-spacing:-0.01em;">
+    Your access key is ready.
+  </h1>
+
+  <p style="margin:0 0 14px 0;font-size:15px;line-height:1.65;color:#111827;">
+    Hello{% if full_name %} {{ full_name }}{% endif %},
+  </p>
+  <p style="margin:0 0 24px 0;font-size:15px;line-height:1.65;color:#64748B;">
+    We received a request to access your Ferret-Unbury account. Use the verification code below to continue.
+  </p>
+
+  <!-- Prominent OTP Container -->
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 24px 0;background-color:#111827;border:2px solid #6366F1;border-radius:10px;">
+    <tr>
+      <td align="center" style="padding:26px 20px;">
+        <div style="font-family:'Courier New',Courier,monospace;font-size:11px;font-weight:700;letter-spacing:0.16em;color:#A5B4FC;text-transform:uppercase;margin-bottom:10px;">
+          VERIFICATION CODE
+        </div>
+        <div style="font-family:'Courier New',Courier,monospace;font-size:36px;font-weight:800;letter-spacing:10px;color:#FFFFFF;line-height:1.1;padding-left:10px;">
+          {{ otp }}
+        </div>
+        <div style="margin-top:14px;display:inline-block;background-color:#1E293B;border:1px solid #334155;border-radius:4px;padding:5px 12px;font-family:'Courier New',Courier,monospace;font-size:11px;font-weight:700;letter-spacing:0.12em;color:#A5B4FC;text-transform:uppercase;">
+          VALID FOR {{ expiry_minutes }} MINUTE{% if expiry_minutes != 1 %}S{% endif %}
+        </div>
+      </td>
+    </tr>
+  </table>
+
+  <!-- Security Message -->
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#FFFBEB;border-left:4px solid #F59E0B;border-radius:0 6px 6px 0;">
+    <tr>
+      <td style="padding:14px 16px;font-size:13px;line-height:1.6;color:#111827;">
+        <strong style="color:#111827;">Security notice:</strong> Never share this verification code with anyone.
+        Ferret-Unbury will never ask you to disclose your OTP. If you did not request this verification code,
+        you can safely ignore this email.
+      </td>
+    </tr>
+  </table>
+{% endblock %}

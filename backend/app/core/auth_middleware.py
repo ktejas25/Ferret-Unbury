@@ -1,10 +1,10 @@
 """Server-side authentication, route protection, and CSRF protection middleware."""
 import logging
-from typing import Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 from urllib.parse import quote
 
-from fastapi import Depends, HTTPException, Request, status
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi import HTTPException, Request, status
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.config import settings
@@ -22,6 +22,7 @@ PUBLIC_API_PATHS = {
     "/api/auth/otp/resend",
     "/api/auth/logout",
     "/api/auth/me",
+    "/api/auth/session",
     "/api/auth/google/start",
     "/api/auth/google/callback",
     "/api/oauth/google/callback",
@@ -73,7 +74,11 @@ class SessionAuthMiddleware(BaseHTTPMiddleware):
     - State-changing authenticated requests require a valid X-CSRF-Token header.
     """
 
-    async def dispatch(self, request: Request, call_next):
+    async def dispatch(
+        self,
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
         path = request.url.path
         method = request.method.upper()
 
@@ -131,9 +136,9 @@ class SessionAuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-def get_current_user(request: Request) -> dict:
+def get_current_user(request: Request) -> Dict[str, Any]:
     """FastAPI dependency returning the authenticated user session or raising 401."""
-    session: Optional[dict] = getattr(request.state, "auth_session", None)
+    session: Optional[Dict[str, Any]] = getattr(request.state, "auth_session", None)
     if not session:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     return session

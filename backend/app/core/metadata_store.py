@@ -868,8 +868,8 @@ class MetadataStore:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                fields = []
-                params = []
+                fields: List[str] = []
+                params: List[Any] = []
                 if name is not None:
                     fields.append("name = %s")
                     params.append(name.strip())

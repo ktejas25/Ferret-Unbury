@@ -1,7 +1,7 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Activity, Clock, Search, FileText, Eye, RefreshCw, Trash2, ArrowRight
+  Activity, Search, FileText, Eye, RefreshCw, Trash2
 } from 'lucide-react';
 import { api } from '../api/client';
 import { HistoryResponse, DocumentListResponse } from '../types';

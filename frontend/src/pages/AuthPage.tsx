@@ -12,7 +12,7 @@ import {
   KeyRound,
   ArrowLeft,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, getErrorMessage } from '../api/client';
 import { AuthSessionResponse } from '../types';
 
 interface AuthPageProps {
@@ -37,8 +37,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [challengeToken, setChallengeToken] = useState('');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [resendCooldown, setResendCooldown] = useState(0);
-  const [otpExpiresIn, setOtpExpiresIn] = useState(300);
-
+  const [otpExpiresIn, setOtpExpiresIn] = useState(60);
   // UI feedback
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
@@ -67,11 +66,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   }, []);
 
   useEffect(() => {
-    if (mode !== 'otp') {
-      setMode(initialMode);
-      setError(null);
-      setInfoMessage(null);
-    }
+    setMode((prev) => {
+      if (prev === 'otp') return prev;
+      return initialMode;
+    });
+    setError(null);
+    setInfoMessage(null);
   }, [initialMode]);
 
   useEffect(() => {
@@ -162,8 +162,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       setInfoMessage(res.message);
       setMode('otp');
       window.setTimeout(() => otpInputRefs.current[0]?.focus(), 50);
-    } catch (err: any) {
-      setError(err.message || 'Authentication failed.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Authentication failed.'));
     } finally {
       setIsLoading(false);
     }
@@ -184,8 +184,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       if (onAuthenticated) {
         onAuthenticated(session);
       }
-    } catch (err: any) {
-      setError(err.message || 'Invalid verification code.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Invalid verification code.'));
     } finally {
       setIsLoading(false);
     }
@@ -268,8 +268,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       setOtpExpiresIn(res.expires_in_seconds);
       setInfoMessage('A new 6-digit verification code has been sent to your email.');
       otpInputRefs.current[0]?.focus();
-    } catch (err: any) {
-      setError(err.message || 'Could not resend verification code.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Could not resend verification code.'));
     } finally {
       setIsLoading(false);
     }
@@ -291,8 +291,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       const safeNext = nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/';
       const res = await api.startGoogleLogin(safeNext);
       window.location.href = res.auth_url;
-    } catch (err: any) {
-      setError(err.message || 'Could not start Google Sign-In.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Could not start Google Sign-In.'));
       setIsGoogleLoading(false);
     }
   };
@@ -341,7 +341,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         )}
 
         {infoMessage && !error && (
-          <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs">
+          <div className="mb-4 p-3 rounded-xl border text-xs bg-emerald-500/10 border-emerald-500/30 text-emerald-300">
             {infoMessage}
           </div>
         )}

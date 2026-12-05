@@ -2,6 +2,7 @@ import os
 import logging
 from typing import List, Dict, Any, Tuple
 from app.core.metadata_store import metadata_store
+from app.core.scanner import compute_path_hash
 from app.db.connection import get_raw_connection
 from app.core.vector_index import vector_index_manager
 
@@ -160,7 +161,7 @@ class DuplicateService:
         full_path = doc_info["document"]["full_path"]
 
         # Mark soft-deleted in metadata store
-        metadata_store.mark_file_deleted(full_path)
+        metadata_store.soft_delete_file(compute_path_hash(full_path))
         logger.info(f"Safely marked duplicate file {file_id} ({full_path}) as deleted.")
         return True, f"File {file_id} safely removed from library."
 

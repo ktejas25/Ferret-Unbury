@@ -42,7 +42,8 @@ class ImageExtractor(BaseExtractor):
             if image.mode in ("RGBA", "P"):
                 image = image.convert("RGB")
 
-            text = pytesseract.image_to_string(image)
+            raw_text = pytesseract.image_to_string(image)
+            text = raw_text.decode("utf-8", errors="ignore") if isinstance(raw_text, bytes) else ("" if isinstance(raw_text, dict) else raw_text)
             cleaned = self.clean_text(text)
 
             if not cleaned or len(cleaned.strip()) < 5:

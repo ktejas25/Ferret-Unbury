@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Logo } from './Logo';
-import { Search, FileText, ArrowRight, Star, Folder, Sparkles, X, CornerDownLeft } from 'lucide-react';
+import { Search, FileText, ArrowRight, Folder, Sparkles, X, CornerDownLeft } from 'lucide-react';
 import { api } from '../api/client';
 import { SearchResultItem } from '../types';
 

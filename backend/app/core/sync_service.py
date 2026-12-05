@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import logging
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 
@@ -22,6 +22,10 @@ from app.models.sync import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def compute_file_sha256(filepath: str, block_size: int = 65536) -> str:
@@ -383,7 +387,7 @@ class SyncService:
                             "size_bytes": stat.st_size,
                             "modified_at": datetime.fromtimestamp(stat.st_mtime),
                         })
-                    except (OSError, PermissionError):
+                    except OSError:
                         continue
 
         return eligible
@@ -409,7 +413,7 @@ class SyncService:
         conflict_count = 0
         total_bytes = 0
 
-        now_iso = datetime.utcnow().isoformat()
+        now_iso = _utc_now().isoformat()
 
         # Step 1: Ingest and update sync_items
         with self._lock, self._get_connection() as conn:
@@ -498,7 +502,7 @@ class SyncService:
             with self._lock, self._get_connection() as conn:
                 conn.execute(
                     "UPDATE sync_items SET status = ?, updated_at = ? WHERE id = ?",
-                    (SyncStatus.UPLOADING.value, datetime.utcnow().isoformat(), item_id),
+                    (SyncStatus.UPLOADING.value, _utc_now().isoformat(), item_id),
                 )
                 conn.commit()
 
@@ -529,7 +533,7 @@ class SyncService:
                             WHERE id = ?
                             """,
                             (SyncStatus.SYNCED.value, cloud_file_id, size_bytes,
-                             datetime.utcnow().isoformat(), datetime.utcnow().isoformat(), item_id),
+                             _utc_now().isoformat(), _utc_now().isoformat(), item_id),
                         )
                         conn.commit()
 
@@ -554,7 +558,7 @@ class SyncService:
                                 last_sync_attempt = ?, updated_at = ?
                             WHERE id = ?
                             """,
-                            (SyncStatus.CONFLICT.value, datetime.utcnow().isoformat(), datetime.utcnow().isoformat(), item_id),
+                            (SyncStatus.CONFLICT.value, _utc_now().isoformat(), _utc_now().isoformat(), item_id),
                         )
                         conn.commit()
 
@@ -581,7 +585,7 @@ class SyncService:
                                 last_sync_attempt = ?, updated_at = ?
                             WHERE id = ?
                             """,
-                            (new_status, new_retry, err_msg, datetime.utcnow().isoformat(), datetime.utcnow().isoformat(), item_id),
+                            (new_status, new_retry, err_msg, _utc_now().isoformat(), _utc_now().isoformat(), item_id),
                         )
                         conn.commit()
 
@@ -608,7 +612,7 @@ class SyncService:
                             last_sync_attempt = ?, updated_at = ?
                             WHERE id = ?
                         """,
-                        (new_status, new_retry, err_msg, datetime.utcnow().isoformat(), datetime.utcnow().isoformat(), item_id),
+                        (new_status, new_retry, err_msg, _utc_now().isoformat(), _utc_now().isoformat(), item_id),
                     )
                     conn.commit()
 
@@ -639,7 +643,7 @@ class SyncService:
                     status = ?, retry_count = 0, error_message = NULL, updated_at = ?
                 WHERE status IN (?, ?)
                 """,
-                (SyncStatus.PENDING.value, datetime.utcnow().isoformat(), SyncStatus.FAILED.value, SyncStatus.CONFLICT.value),
+                (SyncStatus.PENDING.value, _utc_now().isoformat(), SyncStatus.FAILED.value, SyncStatus.CONFLICT.value),
             )
             count = cursor.rowcount
             conn.commit()
@@ -696,7 +700,7 @@ class SyncService:
                     status = ?, cloud_file_id = NULL, bytes_transferred = 0, updated_at = ?
                 WHERE id = ?
                 """,
-                (SyncStatus.NOT_SELECTED.value, datetime.utcnow().isoformat(), row["id"]),
+                (SyncStatus.NOT_SELECTED.value, _utc_now().isoformat(), row["id"]),
             )
             conn.commit()
 
@@ -823,7 +827,7 @@ class SyncService:
                     status,
                     bytes_transferred,
                     error_message,
-                    datetime.utcnow().isoformat(),
+                    _utc_now().isoformat(),
                     action_taken,
                 ),
             )

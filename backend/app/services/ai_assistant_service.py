@@ -2,7 +2,7 @@ import uuid
 import re
 import json
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 
 from app.core.metadata_store import metadata_store
@@ -42,9 +42,17 @@ class AIAssistantService:
         context_chunks: List[str] = []
 
         # Vector search
+        raw_hits: List[Tuple[Dict[str, Any], float]] = []
         try:
             query_vector = embedder.embed_query(message)
-            raw_hits = vector_index_manager.search(query_vector, k=15)
+            candidate_vids, sim_scores = vector_index_manager.knn_query(query_vector, k=15)
+            if candidate_vids:
+                records = metadata_store.get_files_by_vector_ids(candidate_vids)
+                rec_by_vid = {r.get("vector_id"): r for r in records if r.get("vector_id")}
+                for vid, score in zip(candidate_vids, sim_scores):
+                    rec = rec_by_vid.get(vid)
+                    if rec:
+                        raw_hits.append((rec, float(score)))
         except Exception as e:
             logger.warning(f"Vector search failed: {e}")
             raw_hits = []
@@ -59,28 +67,25 @@ class AIAssistantService:
 
         matched_files: Dict[int, Dict[str, Any]] = {}
 
-        for hit in raw_hits:
-            fid = hit.file_id
+        for doc_rec, score in raw_hits:
+            fid = int(doc_rec["id"])
             if target_ids and fid not in target_ids:
                 continue
 
             if fid not in matched_files:
-                doc_info = metadata_store.get_document_by_id(fid)
-                if doc_info:
-                    matched_files[fid] = doc_info["document"]
+                matched_files[fid] = doc_rec
 
-            if fid in matched_files:
-                doc = matched_files[fid]
-                preview_text = doc.get("content_preview") or ""
-                citations.append({
-                    "file_id": doc["id"],
-                    "filename": doc["filename"],
-                    "path": doc["full_path"],
-                    "page_number": 1,
-                    "excerpt": preview_text[:280] + "..." if len(preview_text) > 280 else preview_text,
-                    "relevance_score": round(hit.score, 3)
-                })
-                context_chunks.append(f"[{doc['filename']}]: {preview_text}")
+            doc = matched_files[fid]
+            preview_text = doc.get("content_preview") or ""
+            citations.append({
+                "file_id": doc["id"],
+                "filename": doc["filename"],
+                "path": doc["full_path"],
+                "page_number": 1,
+                "excerpt": preview_text[:280] + "..." if len(preview_text) > 280 else preview_text,
+                "relevance_score": round(score, 3)
+            })
+            context_chunks.append(f"[{doc['filename']}]: {preview_text}")
 
             if len(citations) >= 4:
                 break

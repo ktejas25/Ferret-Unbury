@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  LayoutGrid, List, Table, Filter, ArrowUpDown, Search, Star,
-  Eye, ExternalLink, Tag, Bookmark, Download, RefreshCw,
-  Folder, Calendar, CheckSquare, Square, MoreHorizontal, FileText, Files, HardDrive
+  LayoutGrid, List, Table, Search, Star,
+  Eye, ExternalLink, Download, RefreshCw,
+  CheckSquare, Square, FileText, HardDrive
 } from 'lucide-react';
 import { api } from '../api/client';
-import { DocumentItem, DocumentListResponse, TagItem, CollectionItem } from '../types';
+import { DocumentItem, DocumentListResponse, TagItem } from '../types';
 import { BrandLoading } from '../components/BrandLoading';
 import { BrandEmptyState } from '../components/BrandEmptyState';
 import { SaveToDriveModal } from '../components/SaveToDriveModal';
@@ -24,13 +24,13 @@ export const DocumentsLibraryPage: React.FC<DocumentsLibraryPageProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'list' | 'table'>('grid');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(24);
+  const [pageSize] = useState(24);
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState('modified_at');
   const [sortOrder, setSortOrder] = useState('desc');
   const [selectedCategory, setSelectedCategory] = useState<string>('');
-  const [selectedExtension, setSelectedExtension] = useState<string>('');
-  const [selectedFolder, setSelectedFolder] = useState<number | undefined>(undefined);
+  const [selectedExtension] = useState<string>('');
+  const [selectedFolder] = useState<number | undefined>(undefined);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [selectedTagId, setSelectedTagId] = useState<number | undefined>(undefined);
 
@@ -38,20 +38,10 @@ export const DocumentsLibraryPage: React.FC<DocumentsLibraryPageProps> = ({
   const [selectedFileIds, setSelectedFileIds] = useState<number[]>([]);
   const [isDriveModalOpen, setIsDriveModalOpen] = useState(false);
 
-  // Fetch Tags and Folders for filtering
+  // Fetch Tags for filtering
   const { data: tags = [] } = useQuery<TagItem[]>({
     queryKey: ['tagsList'],
     queryFn: () => api.getTags(),
-  });
-
-  const { data: folders = [] } = useQuery({
-    queryKey: ['foldersList'],
-    queryFn: () => api.getFolders(),
-  });
-
-  const { data: collections = [] } = useQuery<CollectionItem[]>({
-    queryKey: ['collectionsList'],
-    queryFn: () => api.getCollections(),
   });
 
   // Query documents

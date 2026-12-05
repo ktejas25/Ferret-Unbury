@@ -50,7 +50,7 @@ def handle_google_oauth_callback_request(
         )
     except GoogleOAuthError as exc:
         reason = quote(exc.message, safe="")
-        if exc.flow_type == "login" or default_flow_on_error == "login" and not session:
+        if exc.flow_type == "login" or (default_flow_on_error == "login" and not session):
             return RedirectResponse(url=f"{base_ui}/login?oauth_error={reason}", status_code=302)
         if exc.status_code == 401 and not session:
             return RedirectResponse(url=f"{base_ui}/login?next={quote('/connected-accounts', safe='')}", status_code=302)

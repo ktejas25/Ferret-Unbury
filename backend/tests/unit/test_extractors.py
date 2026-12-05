@@ -52,6 +52,7 @@ def test_text_extractor_binary_detection():
     try:
         res = extractor.extract(tmp_path)
         assert res.is_skipped
+        assert res.skip_reason is not None
         assert "Binary content detected" in res.skip_reason
     finally:
         tmp_path.unlink()
@@ -84,6 +85,7 @@ def test_docx_rejects_legacy_doc():
     try:
         res = docx_extractor.extract(tmp_path)
         assert res.is_skipped
+        assert res.skip_reason is not None
         assert "only handles .docx" in res.skip_reason
     finally:
         tmp_path.unlink()
@@ -129,6 +131,7 @@ def test_registry_unsupported():
     try:
         res = extractor_registry.extract_file(tmp_path)
         assert res.is_skipped
+        assert res.skip_reason is not None
         assert "Unsupported format" in res.skip_reason
     finally:
         tmp_path.unlink()

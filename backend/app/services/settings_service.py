@@ -25,7 +25,7 @@ class SettingsService:
 
     def update_settings(self, new_settings: Dict[str, str]) -> Dict[str, str]:
         for k, v in new_settings.items():
-            metadata_store.set_app_setting(k, str(v))
+            metadata_store.set_app_setting(k, v)
             if k == "ocr_enabled":
                 settings.OCR_ENABLED = v.lower() in ("true", "1", "yes")
             elif k == "ignored_extensions":

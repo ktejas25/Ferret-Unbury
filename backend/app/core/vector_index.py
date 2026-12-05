@@ -5,7 +5,7 @@ import hashlib
 import logging
 import threading
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Tuple, Optional, Set, Dict, Any
 import numpy as np
@@ -103,7 +103,7 @@ class VectorIndexManager:
 
             # Next, attempt native hnswlib initialization
             try:
-                import hnswlib
+                import hnswlib  # type: ignore[import-not-found]
                 idx = hnswlib.Index(space="cosine", dim=self.dim)
 
                 if self.hnsw_file.exists() and loaded_persisted:
@@ -268,7 +268,7 @@ class VectorIndexManager:
         if not self.metadata_file.exists():
             return None
         try:
-            ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+            ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             backup_sub = self.backup_dir / f"backup_{ts}_{self._generation_id[:8]}"
             backup_sub.mkdir(parents=True, exist_ok=True)
 
@@ -346,7 +346,7 @@ class VectorIndexManager:
                 # 3. Create Manifest
                 meta_checksum = _compute_file_sha256(tmp_metadata)
                 hnsw_checksum = _compute_file_sha256(tmp_hnsw) if hnsw_saved else ""
-                now_iso = datetime.utcnow().isoformat()
+                now_iso = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
                 manifest_payload = {
                     "index_version": "2.0.0",
@@ -472,7 +472,7 @@ class VectorIndexManager:
             # Rebuild native index from scratch if active
             if self._is_native_hnsw:
                 try:
-                    import hnswlib
+                    import hnswlib  # type: ignore[import-not-found]
                     idx = hnswlib.Index(space="cosine", dim=self.dim)
                     idx.init_index(max_elements=self.max_elements, ef_construction=self.ef_construction, M=self.m)
                     self._populate_native_index(idx)
@@ -492,7 +492,7 @@ class VectorIndexManager:
             self._generation_id = str(uuid.uuid4())
             if self._is_native_hnsw and self._hnsw_index is not None:
                 try:
-                    import hnswlib
+                    import hnswlib  # type: ignore[import-not-found]
                     idx = hnswlib.Index(space="cosine", dim=self.dim)
                     idx.init_index(max_elements=self.max_elements, ef_construction=self.ef_construction, M=self.m)
                     idx.set_ef(self.ef_search)

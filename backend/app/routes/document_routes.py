@@ -1,7 +1,7 @@
-from typing import Optional, List
+from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Path, Depends
 from app.models.schemas import (
-    DocumentListResponse, DocumentDetailResponse, DocumentPreviewResponse,
+    DocumentItem, DocumentListResponse, DocumentDetailResponse, DocumentPreviewResponse,
     ToggleFavoriteRequest, ClassifyDocumentRequest, AssignTagsRequest,
     GenericSuccessResponse
 )
@@ -44,7 +44,7 @@ def list_documents(
     total_pages = (total + page_size - 1) // page_size if total > 0 else 1
 
     return DocumentListResponse(
-        items=items,
+        items=[DocumentItem(**item) for item in items],
         total=total,
         page=page,
         page_size=page_size,
@@ -83,7 +83,7 @@ def get_document_preview(file_id: int = Path(..., ge=1)):
 
 
 @router.post("/{file_id}/favorite", response_model=GenericSuccessResponse)
-def toggle_favorite(file_id: int = Path(..., ge=1), req: ToggleFavoriteRequest = None):
+def toggle_favorite(file_id: int = Path(..., ge=1), req: Optional[ToggleFavoriteRequest] = None):
     """Stars or unstars a document as a favorite."""
     is_fav = req.is_favorite if req else True
     success = document_service.toggle_favorite(file_id, is_fav)
@@ -93,7 +93,7 @@ def toggle_favorite(file_id: int = Path(..., ge=1), req: ToggleFavoriteRequest =
 
 
 @router.post("/{file_id}/classify", response_model=GenericSuccessResponse, dependencies=[Depends(verify_api_authorization)])
-def classify_document(file_id: int = Path(..., ge=1), req: ClassifyDocumentRequest = None):
+def classify_document(file_id: int = Path(..., ge=1), req: Optional[ClassifyDocumentRequest] = None):
     """Manually overrides or updates the category classification of a document."""
     if not req or not req.category:
         raise HTTPException(status_code=400, detail="Category is required")
@@ -105,7 +105,7 @@ def classify_document(file_id: int = Path(..., ge=1), req: ClassifyDocumentReque
 
 
 @router.post("/{file_id}/tags", response_model=GenericSuccessResponse, dependencies=[Depends(verify_api_authorization)])
-def assign_tags(file_id: int = Path(..., ge=1), req: AssignTagsRequest = None):
+def assign_tags(file_id: int = Path(..., ge=1), req: Optional[AssignTagsRequest] = None):
     """Assigns custom tags to a document."""
     tag_ids = req.tag_ids if req else []
     document_service.assign_tags(file_id, tag_ids)

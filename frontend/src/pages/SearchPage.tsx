@@ -18,7 +18,6 @@ import {
   ChevronRight,
   Clock,
   Code2,
-  Compass,
   Copy,
   EyeOff,
   Eye,
@@ -33,7 +32,6 @@ import {
   Info,
   LayoutGrid,
   LayoutList,
-  Loader2,
   Music,
   RefreshCw,
   Search,
@@ -475,30 +473,6 @@ function ControlSelect<T extends string>({
     </label>
   );
 }
-
-const SkeletonList = ({ grid }: { grid: boolean }) => (
-  <div
-    aria-busy="true"
-    aria-label="Loading results"
-    className={grid ? 'grid grid-cols-1 gap-4 md:grid-cols-2' : 'space-y-3'}
-  >
-    {Array.from({ length: 4 }, (_, i) => (
-      <div
-        key={i}
-        className="animate-pulse rounded-2xl border border-slate-800/80 bg-slate-900/40 p-5"
-      >
-        <div className="mb-3 flex items-center gap-3">
-          <div className="h-9 w-9 rounded-xl bg-slate-800" />
-          <div className="flex-1">
-            <div className="mb-1.5 h-4 w-1/3 rounded bg-slate-800" />
-            <div className="h-3 w-2/3 rounded bg-slate-800/60" />
-          </div>
-        </div>
-        <div className="h-12 w-full rounded-xl bg-slate-800/60" />
-      </div>
-    ))}
-  </div>
-);
 
 interface NoFoldersBannerProps {
   onNavigate?: () => void;

@@ -1,5 +1,6 @@
 import os
 import re
+from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from app.core.metadata_store import metadata_store
 from app.core.security import validate_path_within_roots
@@ -110,10 +111,10 @@ class DocumentService:
             raise FileNotFoundError(f"File not found on filesystem: {full_path}")
 
         # Extract content using the registered extractor
-        extractor = extractor_registry.get_extractor(doc["extension"])
         content_text = ""
         try:
-            content_text = extractor.extract_text(full_path)
+            ext_result = extractor_registry.extract_file(Path(full_path))
+            content_text = ext_result.text or (doc.get("content_preview") or "")
         except Exception:
             content_text = doc.get("content_preview") or ""
 

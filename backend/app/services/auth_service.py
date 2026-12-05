@@ -5,6 +5,8 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
+import pymysql
+
 from app.config import settings
 from app.core.crypto import (
     constant_time_equals,
@@ -75,26 +77,43 @@ class AuthService:
         cleaned_email = validate_email_format(email)
         validate_password_strength(password)
         pw_hash = hash_password(password)
+        now = utc_now_naive()
+        pending_expires = now + timedelta(seconds=max(settings.OTP_EXPIRY_SECONDS, 3600))
 
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
+                cur.execute("DELETE FROM pending_signups WHERE expires_at <= %s", (now,))
                 cur.execute("SELECT id FROM users WHERE email = %s LIMIT 1", (cleaned_email,))
                 if cur.fetchone():
                     raise AuthError("An account with this email already exists", status_code=409)
 
                 cur.execute(
                     """
-                    INSERT INTO users (email, full_name, password_hash, is_active, created_at, updated_at)
-                    VALUES (%s, %s, %s, 1, %s, %s)
+                    INSERT INTO pending_signups (email, full_name, password_hash, expires_at, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                        full_name = VALUES(full_name),
+                        password_hash = VALUES(password_hash),
+                        expires_at = VALUES(expires_at),
+                        updated_at = VALUES(updated_at)
                     """,
-                    (cleaned_email, cleaned_name, pw_hash, utc_now_naive(), utc_now_naive()),
+                    (cleaned_email, cleaned_name, pw_hash, pending_expires, now, now),
                 )
-                user_id = cur.lastrowid
+                cur.execute("SELECT id FROM pending_signups WHERE email = %s LIMIT 1", (cleaned_email,))
+                pending_row = cur.fetchone()
+                if not pending_row:
+                    raise AuthError("Could not initialize signup verification", status_code=500)
+                pending_signup_id = pending_row["id"]
         finally:
             conn.close()
 
-        return self._issue_login_otp(user_id=user_id, email=cleaned_email, full_name=cleaned_name)
+        return self._issue_otp(
+            purpose="signup",
+            email=cleaned_email,
+            full_name=cleaned_name,
+            pending_signup_id=pending_signup_id,
+        )
 
     def login_step1(self, email: str, password: str, client_ip: str = "unknown") -> Dict[str, Any]:
         cleaned_email = normalize_email(email)
@@ -131,13 +150,29 @@ class AuthService:
             raise AuthError("Invalid email or password", status_code=401)
 
         # Password verified — issue OTP challenge without creating a full session yet.
-        return self._issue_login_otp(
-            user_id=user["id"],
+        return self._issue_otp(
+            purpose="login",
             email=user["email"],
             full_name=user["full_name"],
+            user_id=user["id"],
         )
 
-    def _issue_login_otp(self, user_id: int, email: str, full_name: str) -> Dict[str, Any]:
+    def _issue_otp(
+        self,
+        purpose: str,
+        email: str,
+        full_name: str,
+        user_id: Optional[int] = None,
+        pending_signup_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Create and email a hashed OTP challenge bound to an existing user or pending signup."""
+        if purpose not in ("login", "signup"):
+            raise ValueError(f"Unsupported OTP purpose: {purpose}")
+        if purpose == "login" and user_id is None:
+            raise ValueError("user_id is required for login OTP")
+        if purpose == "signup" and pending_signup_id is None:
+            raise ValueError("pending_signup_id is required for signup OTP")
+
         now = utc_now_naive()
         expires_at = now + timedelta(seconds=settings.OTP_EXPIRY_SECONDS)
         otp_code = generate_otp_code()
@@ -145,25 +180,8 @@ class AuthService:
         challenge_token_hash = hash_token(challenge_token)
         code_hash = hash_otp(otp_code, challenge_token)
 
-        conn = get_raw_connection()
-        try:
-            with conn.cursor() as cur:
-                # Invalidate any prior unused login OTPs for this user
-                cur.execute(
-                    "UPDATE otp_codes SET is_used = 1, used_at = %s WHERE user_id = %s AND purpose = 'login' AND is_used = 0",
-                    (now, user_id),
-                )
-                cur.execute(
-                    """
-                    INSERT INTO otp_codes
-                    (user_id, purpose, code_hash, challenge_token_hash, expires_at, attempt_count, max_attempts, is_used, created_at)
-                    VALUES (%s, 'login', %s, %s, %s, 0, %s, 0, %s)
-                    """,
-                    (user_id, code_hash, challenge_token_hash, expires_at, settings.OTP_MAX_ATTEMPTS, now),
-                )
-        finally:
-            conn.close()
-
+        # Deliver replacement OTP BEFORE invalidating any currently usable OTP so
+        # failed email delivery never locks out or strands a valid pending challenge.
         try:
             expires_minutes = max(1, settings.OTP_EXPIRY_SECONDS // 60)
             email_service.send_otp_email(
@@ -175,6 +193,32 @@ class AuthService:
         except EmailDeliveryError as exc:
             raise AuthError(str(exc), status_code=503)
 
+        conn = get_raw_connection()
+        try:
+            with conn.cursor() as cur:
+                # Invalidate any prior unused OTPs only after replacement delivery succeeded
+                if purpose == "login":
+                    cur.execute(
+                        "UPDATE otp_codes SET is_used = 1, used_at = %s WHERE user_id = %s AND purpose = 'login' AND is_used = 0",
+                        (now, user_id),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE otp_codes SET is_used = 1, used_at = %s WHERE pending_signup_id = %s AND purpose = 'signup' AND is_used = 0",
+                        (now, pending_signup_id),
+                    )
+
+                cur.execute(
+                    """
+                    INSERT INTO otp_codes
+                    (user_id, pending_signup_id, purpose, code_hash, challenge_token_hash, expires_at, attempt_count, max_attempts, is_used, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, 0, %s, 0, %s)
+                    """,
+                    (user_id, pending_signup_id, purpose, code_hash, challenge_token_hash, expires_at, settings.OTP_MAX_ATTEMPTS, now),
+                )
+        finally:
+            conn.close()
+
         return {
             "ok": True,
             "requires_otp": True,
@@ -182,6 +226,7 @@ class AuthService:
             "email": email,
             "expires_in_seconds": settings.OTP_EXPIRY_SECONDS,
             "resend_cooldown_seconds": settings.OTP_RESEND_COOLDOWN_SECONDS,
+            "delivery_mode": "email",
             "message": "A 6-digit verification code has been sent to your email.",
         }
 
@@ -208,12 +253,14 @@ class AuthService:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT o.id, o.user_id, o.purpose, o.code_hash, o.expires_at,
+                    SELECT o.id, o.user_id, o.pending_signup_id, o.purpose, o.code_hash, o.expires_at,
                            o.attempt_count, o.max_attempts, o.is_used,
-                           u.email, u.full_name, u.is_active, u.created_at
+                           u.email AS u_email, u.full_name AS u_full_name, u.is_active AS u_is_active, u.created_at AS u_created_at,
+                           p.email AS p_email, p.full_name AS p_full_name, p.password_hash AS p_password_hash, p.expires_at AS p_expires_at
                     FROM otp_codes o
-                    JOIN users u ON u.id = o.user_id
-                    WHERE o.challenge_token_hash = %s AND o.purpose = 'login'
+                    LEFT JOIN users u ON u.id = o.user_id
+                    LEFT JOIN pending_signups p ON p.id = o.pending_signup_id
+                    WHERE o.challenge_token_hash = %s AND o.purpose IN ('login', 'signup')
                     LIMIT 1
                     """,
                     (challenge_hash,),
@@ -223,8 +270,20 @@ class AuthService:
                 if not otp_row:
                     raise AuthError("Invalid or expired verification challenge", status_code=400)
 
+                purpose = otp_row["purpose"]
+                if purpose == "login":
+                    if not otp_row.get("user_id") or not otp_row.get("u_is_active"):
+                        raise AuthError("Invalid or expired verification challenge", status_code=400)
+                    acct_key = str(otp_row["user_id"])
+                else:
+                    if not otp_row.get("pending_signup_id") or not otp_row.get("p_email"):
+                        raise AuthError("Invalid or expired verification challenge", status_code=400)
+                    if otp_row["p_expires_at"] <= now:
+                        raise AuthError("Signup session has expired. Please sign up again.", status_code=400)
+                    acct_key = f"signup:{otp_row['p_email']}"
+
                 ok_acct, retry_acct = rate_limiter.check_and_record(
-                    "otp_verify_acct", str(otp_row["user_id"]), limit=15, window_seconds=900
+                    "otp_verify_acct", acct_key, limit=15, window_seconds=900
                 )
                 if not ok_acct:
                     raise AuthError("Too many verification attempts for this account.", status_code=429, retry_after=retry_acct)
@@ -264,15 +323,44 @@ class AuthService:
                 )
                 if cur.rowcount != 1:
                     raise AuthError("This verification code has already been used.", status_code=400)
+
+                if purpose == "login":
+                    user_dict = {
+                        "id": otp_row["user_id"],
+                        "email": otp_row["u_email"],
+                        "full_name": otp_row["u_full_name"],
+                        "created_at": otp_row["u_created_at"],
+                    }
+                else:
+                    # Only create the user record after the signup OTP has been confirmed.
+                    cur.execute("SELECT id FROM users WHERE email = %s LIMIT 1", (otp_row["p_email"],))
+                    if cur.fetchone():
+                        cur.execute("DELETE FROM pending_signups WHERE id = %s", (otp_row["pending_signup_id"],))
+                        raise AuthError("An account with this email already exists", status_code=409)
+
+                    try:
+                        cur.execute(
+                            """
+                            INSERT INTO users (email, full_name, password_hash, auth_provider, is_active, created_at, updated_at)
+                            VALUES (%s, %s, %s, 'local', 1, %s, %s)
+                            """,
+                            (otp_row["p_email"], otp_row["p_full_name"], otp_row["p_password_hash"], now, now),
+                        )
+                    except pymysql.err.IntegrityError:
+                        cur.execute("DELETE FROM pending_signups WHERE id = %s", (otp_row["pending_signup_id"],))
+                        raise AuthError("An account with this email already exists", status_code=409)
+
+                    new_user_id = cur.lastrowid
+                    cur.execute("DELETE FROM pending_signups WHERE id = %s", (otp_row["pending_signup_id"],))
+                    user_dict = {
+                        "id": new_user_id,
+                        "email": otp_row["p_email"],
+                        "full_name": otp_row["p_full_name"],
+                        "created_at": now,
+                    }
         finally:
             conn.close()
 
-        user_dict = {
-            "id": otp_row["user_id"],
-            "email": otp_row["email"],
-            "full_name": otp_row["full_name"],
-            "created_at": otp_row["created_at"],
-        }
         return self.create_session_for_user(
             user_dict=user_dict,
             client_ip=client_ip,
@@ -407,28 +495,50 @@ class AuthService:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT o.id, o.user_id, o.created_at, u.email, u.full_name, u.is_active
+                    SELECT o.id, o.user_id, o.pending_signup_id, o.purpose, o.created_at,
+                           u.email AS u_email, u.full_name AS u_full_name, u.is_active AS u_is_active,
+                           p.email AS p_email, p.full_name AS p_full_name, p.expires_at AS p_expires_at
                     FROM otp_codes o
-                    JOIN users u ON u.id = o.user_id
-                    WHERE o.challenge_token_hash = %s AND o.purpose = 'login'
+                    LEFT JOIN users u ON u.id = o.user_id
+                    LEFT JOIN pending_signups p ON p.id = o.pending_signup_id
+                    WHERE o.challenge_token_hash = %s AND o.purpose IN ('login', 'signup')
                     LIMIT 1
                     """,
                     (challenge_hash,),
                 )
                 otp_row = cur.fetchone()
-                if not otp_row or not otp_row.get("is_active"):
+                if not otp_row:
                     raise AuthError("Invalid verification session. Please log in again.", status_code=400)
 
-                user_id = otp_row["user_id"]
+                purpose = otp_row["purpose"]
+                if purpose == "login":
+                    if not otp_row.get("user_id") or not otp_row.get("u_is_active"):
+                        raise AuthError("Invalid verification session. Please log in again.", status_code=400)
+                    target_col = "user_id"
+                    target_val = otp_row["user_id"]
+                    target_email = otp_row["u_email"]
+                    target_name = otp_row["u_full_name"]
+                else:
+                    if not otp_row.get("pending_signup_id") or not otp_row.get("p_email"):
+                        raise AuthError("Invalid verification session. Please sign up again.", status_code=400)
+                    if otp_row["p_expires_at"] <= now:
+                        raise AuthError("Signup session has expired. Please sign up again.", status_code=400)
+                    cur.execute("SELECT id FROM users WHERE email = %s LIMIT 1", (otp_row["p_email"],))
+                    if cur.fetchone():
+                        raise AuthError("An account with this email already exists", status_code=409)
+                    target_col = "pending_signup_id"
+                    target_val = otp_row["pending_signup_id"]
+                    target_email = otp_row["p_email"]
+                    target_name = otp_row["p_full_name"]
 
-                # Check cooldown (60 seconds since latest OTP for this user)
+                # Check cooldown (60 seconds since latest OTP for this user / pending signup)
                 cur.execute(
-                    """
+                    f"""
                     SELECT created_at FROM otp_codes
-                    WHERE user_id = %s AND purpose = 'login'
+                    WHERE {target_col} = %s AND purpose = %s
                     ORDER BY id DESC LIMIT 1
                     """,
-                    (user_id,),
+                    (target_val, purpose),
                 )
                 latest = cur.fetchone()
                 if latest:
@@ -444,14 +554,14 @@ class AuthService:
                 # Check hourly resend cap
                 one_hour_ago = now - timedelta(hours=1)
                 cur.execute(
-                    """
+                    f"""
                     SELECT COUNT(*) AS cnt FROM otp_codes
-                    WHERE user_id = %s AND purpose = 'login' AND created_at >= %s
+                    WHERE {target_col} = %s AND purpose = %s AND created_at >= %s
                     """,
-                    (user_id, one_hour_ago),
+                    (target_val, purpose, one_hour_ago),
                 )
                 cnt_row = cur.fetchone()
-                # 1st code is initial login; resends beyond initial count up to OTP_MAX_RESENDS_PER_HOUR
+                # 1st code is initial issuance; resends beyond initial count up to OTP_MAX_RESENDS_PER_HOUR
                 if cnt_row and cnt_row["cnt"] >= settings.OTP_MAX_RESENDS_PER_HOUR + 1:
                     raise AuthError(
                         "Hourly OTP resend limit reached. Please try again later.",
@@ -461,10 +571,12 @@ class AuthService:
         finally:
             conn.close()
 
-        return self._issue_login_otp(
-            user_id=otp_row["user_id"],
-            email=otp_row["email"],
-            full_name=otp_row["full_name"],
+        return self._issue_otp(
+            purpose=purpose,
+            email=target_email,
+            full_name=target_name,
+            user_id=otp_row["user_id"] if purpose == "login" else None,
+            pending_signup_id=otp_row["pending_signup_id"] if purpose == "signup" else None,
         )
 
     def get_session(self, raw_session_token: str) -> Optional[Dict[str, Any]]:

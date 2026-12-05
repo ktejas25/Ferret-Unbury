@@ -1,17 +1,17 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  GitCompare, ArrowRight, FileText, CheckCircle2,
-  AlertCircle, Sparkles, Layers, RefreshCw
+  GitCompare,
+  AlertCircle, Sparkles
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, getErrorMessage } from '../api/client';
 import { DocumentListResponse, CompareDocumentsResponse } from '../types';
 
 interface ComparisonPageProps {
   onOpenPreview: (fileId: number) => void;
 }
 
-export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onOpenPreview }) => {
+export const ComparisonPage: React.FC<ComparisonPageProps> = () => {
   const [fileIdA, setFileIdA] = useState<number | undefined>(undefined);
   const [fileIdB, setFileIdB] = useState<number | undefined>(undefined);
   const [isComparing, setIsComparing] = useState(false);
@@ -41,8 +41,8 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onOpenPreview })
     try {
       const res = await api.compareDocuments(fileIdA, fileIdB);
       setCompareResult(res);
-    } catch (err: any) {
-      setError(err.message || 'Comparison failed');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Comparison failed'));
     } finally {
       setIsComparing(false);
     }

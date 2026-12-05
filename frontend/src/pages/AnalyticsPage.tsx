@@ -1,8 +1,8 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  BarChart3, Activity, Database, Cpu, HardDrive, RefreshCw,
-  AlertTriangle, ShieldCheck, CheckCircle2, Clock, Eye, Search
+  BarChart3, Database, Cpu, HardDrive, RefreshCw,
+  AlertTriangle, Search
 } from 'lucide-react';
 import { api } from '../api/client';
 import { AnalyticsTelemetryResponse } from '../types';
@@ -15,16 +15,6 @@ export const AnalyticsPage: React.FC = () => {
   });
 
   const diag = telemetry?.diagnostics;
-  const metrics = telemetry?.metrics;
-  const indexStatus = telemetry?.index_status;
-
-  const formatBytes = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
-  };
 
   return (
     <div className="p-6 lg:p-8 max-w-7xl mx-auto w-full space-y-6 animate-fade-in">

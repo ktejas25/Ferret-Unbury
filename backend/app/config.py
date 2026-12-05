@@ -58,9 +58,18 @@ def _env(name: str, default: Optional[str] = None) -> Optional[str]:
 class Settings(BaseModel):
     # Application Identity & URLs
     APP_NAME: str = Field(default_factory=lambda: os.getenv("APP_NAME", "Ferret-Unbury"))
-    APP_BASE_URL: str = Field(default_factory=lambda: os.getenv("APP_BASE_URL", "http://127.0.0.1:8420").rstrip("/"))
+    APP_BASE_URL: str = Field(
+        default_factory=lambda: (
+            os.getenv("APP_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "http://127.0.0.1:8420"
+        ).rstrip("/")
+    )
     FRONTEND_BASE_URL: str = Field(
-        default_factory=lambda: (os.getenv("FRONTEND_BASE_URL") or os.getenv("APP_BASE_URL") or "http://127.0.0.1:8420").rstrip("/")
+        default_factory=lambda: (
+            os.getenv("FRONTEND_BASE_URL")
+            or os.getenv("APP_BASE_URL")
+            or os.getenv("RENDER_EXTERNAL_URL")
+            or "http://127.0.0.1:8420"
+        ).rstrip("/")
     )
 
     # Database Configuration
@@ -72,7 +81,7 @@ class Settings(BaseModel):
 
     # API Configuration
     API_HOST: str = Field(default_factory=lambda: os.getenv("API_HOST", "127.0.0.1"))
-    API_PORT: int = Field(default_factory=lambda: int(os.getenv("API_PORT", "8420")))
+    API_PORT: int = Field(default_factory=lambda: int(os.getenv("API_PORT") or os.getenv("PORT") or "8420"))
     API_KEY: Optional[str] = Field(default_factory=lambda: os.getenv("API_KEY", None))
     REQUIRE_AUTH: bool = Field(default_factory=lambda: os.getenv("REQUIRE_AUTH", "false").lower() in ("true", "1", "yes"))
 
@@ -83,12 +92,20 @@ class Settings(BaseModel):
     CSRF_COOKIE_NAME: str = Field(default_factory=lambda: os.getenv("CSRF_COOKIE_NAME", "ferret_csrf"))
     COOKIE_SECURE: Optional[bool] = Field(
         default_factory=lambda: (
-            os.getenv("COOKIE_SECURE").lower() in ("true", "1", "yes")
-            if os.getenv("COOKIE_SECURE") is not None
+            (_env("COOKIE_SECURE") or "").lower() in ("true", "1", "yes")
+            if _env("COOKIE_SECURE") is not None
             else None
         )
     )
-    OTP_EXPIRY_SECONDS: int = Field(default_factory=lambda: int(os.getenv("OTP_EXPIRY_SECONDS", "300")))
+    OTP_EXPIRY_MINUTES: int = Field(
+        default_factory=lambda: max(1, int(_env("OTP_EXPIRY_MINUTES", "1") or "1"))
+    )
+    OTP_EXPIRY_SECONDS: int = Field(
+        default_factory=lambda: int(
+            _env("OTP_EXPIRY_SECONDS")
+            or str(max(1, int(_env("OTP_EXPIRY_MINUTES", "1") or "1")) * 60)
+        )
+    )
     OTP_MAX_ATTEMPTS: int = Field(default_factory=lambda: int(os.getenv("OTP_MAX_ATTEMPTS", "5")))
     OTP_RESEND_COOLDOWN_SECONDS: int = Field(default_factory=lambda: int(os.getenv("OTP_RESEND_COOLDOWN_SECONDS", "60")))
     OTP_MAX_RESENDS_PER_HOUR: int = Field(default_factory=lambda: int(os.getenv("OTP_MAX_RESENDS_PER_HOUR", "5")))
@@ -96,15 +113,23 @@ class Settings(BaseModel):
     # Token Encryption at Rest (AES-256-GCM)
     TOKEN_ENCRYPTION_KEY: Optional[str] = Field(default_factory=lambda: _env("TOKEN_ENCRYPTION_KEY"))
 
-    # Email Provider Configuration (smtp | resend | console)
-    EMAIL_PROVIDER: str = Field(default_factory=lambda: (_env("EMAIL_PROVIDER", "console") or "console").lower())
-    EMAIL_FROM: str = Field(default_factory=lambda: _env("EMAIL_FROM", "no-reply@ferret-unbury.local") or "no-reply@ferret-unbury.local")
+    # Email Provider Configuration (smtp)
+    EMAIL_PROVIDER: str = Field(
+        default_factory=lambda: (_env("EMAIL_PROVIDER") or "smtp").strip().lower()
+    )
+    EMAIL_FROM: str = Field(
+        default_factory=lambda: (
+            _env("EMAIL_FROM")
+            or _env("SMTP_USERNAME")
+            or _env("SMTP_USER")
+            or "no-reply@ferret-unbury.local"
+        )
+    )
     SMTP_HOST: str = Field(default_factory=lambda: _env("SMTP_HOST", "") or "")
     SMTP_PORT: int = Field(default_factory=lambda: int(_env("SMTP_PORT", "587") or "587"))
-    SMTP_USER: str = Field(default_factory=lambda: _env("SMTP_USER", "") or "")
+    SMTP_USER: str = Field(default_factory=lambda: _env("SMTP_USERNAME") or _env("SMTP_USER") or "")
     SMTP_PASSWORD: str = Field(default_factory=lambda: _env("SMTP_PASSWORD", "") or "")
     SMTP_USE_TLS: bool = Field(default_factory=lambda: (_env("SMTP_USE_TLS", "true") or "true").lower() in ("true", "1", "yes"))
-    RESEND_API_KEY: Optional[str] = Field(default_factory=lambda: _env("RESEND_API_KEY"))
 
     # Google OAuth & Google Drive Configuration
     GOOGLE_CLIENT_ID: Optional[str] = Field(default_factory=lambda: _env("GOOGLE_CLIENT_ID"))
@@ -169,6 +194,23 @@ class Settings(BaseModel):
         if self.GOOGLE_LOGIN_REDIRECT_URI:
             return self.GOOGLE_LOGIN_REDIRECT_URI
         return self.google_redirect_uri
+
+    @property
+    def SMTP_USERNAME(self) -> str:
+        return self.SMTP_USER
+
+    @SMTP_USERNAME.setter
+    def SMTP_USERNAME(self, value: str) -> None:
+        self.SMTP_USER = value
+
+    @property
+    def is_production(self) -> bool:
+        return bool(
+            os.getenv("RENDER")
+            or os.getenv("RENDER_EXTERNAL_URL")
+            or os.getenv("ENVIRONMENT", "").strip().lower() == "production"
+            or self.APP_BASE_URL.startswith("https://")
+        )
 
     @property
     def is_cookie_secure(self) -> bool:

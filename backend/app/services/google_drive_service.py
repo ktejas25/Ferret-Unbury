@@ -2,7 +2,6 @@
 import json
 import logging
 import mimetypes
-import os
 import secrets
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple

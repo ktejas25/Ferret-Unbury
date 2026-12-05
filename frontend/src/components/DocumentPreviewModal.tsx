@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import {
   X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw,
-  ExternalLink, Copy, Check, Search, Sparkles, Calendar, Tag, FileText, AlertCircle
+  ExternalLink, Copy, Check, Search, Sparkles, Calendar, FileText, AlertCircle
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, getErrorMessage } from '../api/client';
 import { DocumentPreviewResponse } from '../types';
 
 interface DocumentPreviewModalProps {
@@ -59,8 +59,8 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     if (!fileId) return;
     try {
       await api.openFile({ file_id: fileId });
-    } catch (err: any) {
-      alert(err.message || 'Could not open file');
+    } catch (err: unknown) {
+      alert(getErrorMessage(err, 'Could not open file'));
     }
   };
 

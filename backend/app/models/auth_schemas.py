@@ -1,6 +1,6 @@
 """Pydantic schemas for authentication, OTP verification, Google OAuth, and Drive uploads."""
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -22,6 +22,7 @@ class OtpChallengeResponse(BaseModel):
     email: str
     expires_in_seconds: int
     resend_cooldown_seconds: int
+    delivery_mode: str = "email"
     message: str
 
 
@@ -46,6 +47,12 @@ class AuthSessionResponse(BaseModel):
     user: UserProfile
     csrf_token: str
     message: Optional[str] = None
+
+
+class SessionStatusResponse(BaseModel):
+    authenticated: bool = False
+    user: Optional[UserProfile] = None
+    csrf_token: Optional[str] = None
 
 
 class GoogleOAuthStartResponse(BaseModel):

@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Cloud, CheckCircle2, AlertTriangle, Pause, Play, RotateCcw,
-  Plus, Trash2, Folder, HardDrive, ShieldCheck, ArrowRight, RefreshCw
+  Cloud, Pause, Play,
+  Plus, Trash2, Folder, RefreshCw
 } from 'lucide-react';
-import { api } from '../api/client';
-import { SyncStats, SyncSettings, SyncItem, SyncHistoryEntry } from '../types';
+import { api, getErrorMessage } from '../api/client';
+import { SyncStats, SyncSettings, SyncItem } from '../types';
 
 export const CloudSyncPage: React.FC = () => {
   const [cloudUrl, setCloudUrl] = useState('');
@@ -30,11 +30,6 @@ export const CloudSyncPage: React.FC = () => {
     refetchInterval: 5000,
   });
 
-  const { data: syncHistory = [] } = useQuery<SyncHistoryEntry[]>({
-    queryKey: ['syncHistoryPage'],
-    queryFn: () => api.getSyncHistory(20),
-  });
-
   const isConnected = stats?.is_connected ?? false;
   const isPaused = stats?.is_paused ?? false;
 
@@ -50,8 +45,8 @@ export const CloudSyncPage: React.FC = () => {
       });
       refetchStats();
       refetchSettings();
-    } catch (err: any) {
-      alert(err.message || 'Connection failed');
+    } catch (err: unknown) {
+      alert(getErrorMessage(err, 'Connection failed'));
     }
   };
 

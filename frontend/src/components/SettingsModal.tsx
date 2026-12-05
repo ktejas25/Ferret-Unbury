@@ -12,19 +12,17 @@ import {
   CloudOff,
   Play,
   Pause,
-  AlertCircle,
   SlidersHorizontal,
   Server,
   Key,
   Globe,
-  HardDrive,
   FileText,
   ShieldCheck,
   Zap,
   Info
 } from 'lucide-react';
-import { api } from '../api/client';
-import { AppSettings, HealthStatus, SyncStats } from '../types';
+import { api, getErrorMessage } from '../api/client';
+import { HealthStatus, SyncStats } from '../types';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -38,7 +36,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   health,
 }) => {
   const [activeTab, setActiveTab] = useState<'general' | 'cloud' | 'diagnostics' | 'about'>('general');
-  const [settings, setSettings] = useState<AppSettings>({});
   const [ocrEnabled, setOcrEnabled] = useState(false);
   const [ignoredExts, setIgnoredExts] = useState('');
   const [maxPreview, setMaxPreview] = useState('1000');
@@ -64,7 +61,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const loadSettings = async () => {
     try {
       const res = await api.getSettings();
-      setSettings(res.settings);
       setOcrEnabled(res.settings.ocr_enabled === 'true');
       setIgnoredExts(res.settings.ignored_extensions || '');
       setMaxPreview(res.settings.max_preview_length || '1000');
@@ -119,8 +115,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
       setCloudMessage('Connected to Cloudflare Worker endpoint successfully!');
       loadSyncStatus();
-    } catch (err: any) {
-      setCloudError(err.message || 'Failed to connect to cloud endpoint.');
+    } catch (err: unknown) {
+      setCloudError(getErrorMessage(err, 'Failed to connect to cloud endpoint.'));
     } finally {
       setIsConnectingCloud(false);
     }
@@ -131,8 +127,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await api.disconnectCloud();
       setCloudMessage('Disconnected cloud synchronization (local files untouched).');
       loadSyncStatus();
-    } catch (err: any) {
-      setCloudError(err.message);
+    } catch (err: unknown) {
+      setCloudError(getErrorMessage(err, 'Failed to disconnect cloud synchronization.'));
     }
   };
 
@@ -144,8 +140,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         await api.pauseSync();
       }
       loadSyncStatus();
-    } catch (err: any) {
-      setCloudError(err.message);
+    } catch (err: unknown) {
+      setCloudError(getErrorMessage(err, 'Failed to toggle sync pause state.'));
     }
   };
 
@@ -154,8 +150,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await api.triggerSync();
       setCloudMessage('Incremental sync cycle triggered in background.');
       setTimeout(() => loadSyncStatus(), 1500);
-    } catch (err: any) {
-      setCloudError(err.message);
+    } catch (err: unknown) {
+      setCloudError(getErrorMessage(err, 'Failed to trigger sync.'));
     }
   };
 

@@ -10,6 +10,7 @@ import {
   AnalyticsTelemetryResponse,
   OtpChallengeResponse,
   AuthSessionResponse,
+  SessionStatusResponse,
   GoogleConnectionStatus,
   DriveFolderItem,
   DriveUploadResponse,
@@ -21,6 +22,16 @@ const BASE_URL = '/api';
 
 let memoryCsrfToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+
+export function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  if (typeof err === 'string' && err) {
+    return err;
+  }
+  return fallback;
+}
 
 export function setCsrfToken(token: string | null) {
   memoryCsrfToken = token;
@@ -366,7 +377,7 @@ export const api = {
     name: string;
     description?: string;
     is_smart?: boolean;
-    rules_json?: Record<string, any>;
+    rules_json?: Record<string, unknown>;
     color?: string;
   }): Promise<CollectionItem> => {
     return fetchJson<CollectionItem>('/collections', {
@@ -379,7 +390,7 @@ export const api = {
     name?: string;
     description?: string;
     is_smart?: boolean;
-    rules_json?: Record<string, any>;
+    rules_json?: Record<string, unknown>;
     color?: string;
   }): Promise<CollectionItem> => {
     return fetchJson<CollectionItem>(`/collections/${id}`, {
@@ -506,7 +517,7 @@ export const api = {
     return fetchJson<SavedSearchItem[]>('/search/saved');
   },
 
-  createSavedSearch: (name: string, query_text: string, filters_json?: Record<string, any>): Promise<SavedSearchItem> => {
+  createSavedSearch: (name: string, query_text: string, filters_json?: Record<string, unknown>): Promise<SavedSearchItem> => {
     return fetchJson<SavedSearchItem>('/search/saved', {
       method: 'POST',
       body: JSON.stringify({ name, query_text, filters_json }),
@@ -572,6 +583,16 @@ export const api = {
     const res = await fetchJson<AuthSessionResponse>('/auth/me');
     if (res.csrf_token) {
       setCsrfToken(res.csrf_token);
+    }
+    return res;
+  },
+
+  getSession: async (): Promise<SessionStatusResponse> => {
+    const res = await fetchJson<SessionStatusResponse>('/auth/session');
+    if (res.authenticated && res.csrf_token) {
+      setCsrfToken(res.csrf_token);
+    } else {
+      setCsrfToken(null);
     }
     return res;
   },

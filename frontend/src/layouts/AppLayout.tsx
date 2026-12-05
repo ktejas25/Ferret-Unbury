@@ -4,7 +4,7 @@ import {
   Compass, Search, Activity, Files, Star, Bookmark, Copy,
   Sparkles, Network, GitCompare, Calendar, FolderGit2, Cloud,
   BarChart3, Settings, ShieldCheck, Database, Cpu, Menu, X,
-  ChevronLeft, ChevronRight, Terminal, RefreshCw, Link2, LogOut, User
+  ChevronLeft, ChevronRight, Link2, LogOut, User
 } from 'lucide-react';
 import { HealthStatus, SyncStats, UserProfile } from '../types';
 
@@ -47,7 +47,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileOpen]);
 
-  const navGroups = [
+  const navGroups = React.useMemo(() => [
     {
       group: 'Discover',
       items: [
@@ -100,7 +100,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         { id: 'analytics', label: 'Analytics & Diagnostics', icon: BarChart3, description: 'Hardware & deep health telemetry' },
       ],
     },
-  ];
+  ], [syncStats?.is_connected, totalDocuments]);
 
   const currentTabMeta = React.useMemo(() => {
     for (const group of navGroups) {

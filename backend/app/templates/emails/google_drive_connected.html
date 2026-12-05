@@ -1,0 +1,48 @@
+{% extends "base_email.html" %}
+
+{% block title %}Google Drive Successfully Connected{% endblock %}
+{% block header_badge %}CLOUD LINKED{% endblock %}
+
+{% block content %}
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:16px;">
+    <tr>
+      <td style="background-color:#ECFDF5;border:1px solid #10B981;border-radius:4px;padding:4px 10px;font-family:'Courier New',Courier,monospace;font-size:11px;font-weight:700;letter-spacing:0.12em;color:#065F46;text-transform:uppercase;">
+        INTEGRATION ACTIVE
+      </td>
+    </tr>
+  </table>
+
+  <h1 style="margin:0 0 16px 0;font-size:24px;font-weight:800;line-height:1.25;color:#111827;">
+    Google Drive successfully connected
+  </h1>
+
+  <p style="margin:0 0 14px 0;font-size:15px;line-height:1.65;color:#111827;">
+    Hello{% if full_name %} {{ full_name }}{% endif %},
+  </p>
+  <p style="margin:0 0 20px 0;font-size:15px;line-height:1.65;color:#64748B;">
+    Your Ferret-Unbury account has been connected to Google Drive using scoped OAuth permissions.
+  </p>
+
+  {% if google_account_email %}
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;margin-bottom:20px;">
+    <tr>
+      <td style="padding:16px 20px;font-size:13px;line-height:1.6;color:#111827;">
+        <strong style="color:#64748B;">Connected Google Account:</strong>
+        <span style="font-family:'Courier New',Courier,monospace;color:#111827;">{{ google_account_email }}</span>
+      </td>
+    </tr>
+  </table>
+  {% endif %}
+
+  <p style="margin:0 0 16px 0;font-size:14px;line-height:1.65;color:#64748B;">
+    You manage which files are backed up and can disconnect cloud storage at any time from Connected Accounts inside Ferret-Unbury.
+  </p>
+
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#FFFBEB;border-left:4px solid #F59E0B;border-radius:0 6px 6px 0;">
+    <tr>
+      <td style="padding:14px 16px;font-size:13px;line-height:1.6;color:#111827;">
+        If you did not authorize this connection, disconnect the account immediately in Connected Accounts.
+      </td>
+    </tr>
+  </table>
+{% endblock %}

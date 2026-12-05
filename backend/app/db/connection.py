@@ -3,7 +3,8 @@ import os
 from contextlib import contextmanager
 from typing import Generator
 import pymysql
-import pymysql.constants.CLIENT
+from pymysql.constants import CLIENT
+from pymysql.cursors import DictCursor
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
 
@@ -64,8 +65,8 @@ class PyMySQLConnectionPool:
             database=settings.MYSQL_DATABASE,
             charset="utf8mb4",
             autocommit=True,
-            client_flag=pymysql.constants.CLIENT.MULTI_STATEMENTS,
-            cursorclass=pymysql.cursors.DictCursor
+            client_flag=CLIENT.MULTI_STATEMENTS,
+            cursorclass=DictCursor
         )
 
     def get_connection(self) -> PooledConnectionWrapper:
@@ -344,3 +345,86 @@ def init_database() -> None:
         logger.info("Google login schema (005) initialized successfully.")
     except Exception as e:
         logger.error(f"Failed executing Google login migration (005): {e}")
+
+    # Apply pending signups migration 006 idempotently
+    try:
+        raw_conn = get_raw_connection()
+        with raw_conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pending_signups (
+                    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    email VARCHAR(255) NOT NULL,
+                    full_name VARCHAR(255) NOT NULL,
+                    password_hash VARCHAR(255) NOT NULL,
+                    expires_at DATETIME NOT NULL,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    UNIQUE KEY uq_pending_signup_email (email),
+                    KEY idx_pending_signup_expires (expires_at)
+                ) ENGINE=InnoDB;
+                """
+            )
+
+            cur.execute(
+                """
+                SELECT COLUMN_NAME, IS_NULLABLE
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'otp_codes';
+                """,
+                (settings.MYSQL_DATABASE,),
+            )
+            otp_cols = {r["COLUMN_NAME"]: r for r in cur.fetchall()}
+
+            if otp_cols.get("user_id", {}).get("IS_NULLABLE") == "NO":
+                cur.execute(
+                    """
+                    SELECT CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                    WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'otp_codes' AND CONSTRAINT_NAME = 'fk_otp_user';
+                    """,
+                    (settings.MYSQL_DATABASE,),
+                )
+                has_fk_otp_user = bool(cur.fetchone())
+                if has_fk_otp_user:
+                    cur.execute("ALTER TABLE `otp_codes` DROP FOREIGN KEY `fk_otp_user`;")
+                cur.execute("ALTER TABLE `otp_codes` MODIFY COLUMN `user_id` BIGINT UNSIGNED NULL;")
+                if has_fk_otp_user:
+                    cur.execute(
+                        "ALTER TABLE `otp_codes` ADD CONSTRAINT `fk_otp_user` "
+                        "FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE;"
+                    )
+
+            if "pending_signup_id" not in otp_cols:
+                cur.execute(
+                    "ALTER TABLE `otp_codes` ADD COLUMN `pending_signup_id` BIGINT UNSIGNED NULL AFTER `user_id`;"
+                )
+
+            cur.execute(
+                """
+                SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'otp_codes' AND INDEX_NAME = 'idx_otp_pending_purpose';
+                """,
+                (settings.MYSQL_DATABASE,),
+            )
+            if not cur.fetchone():
+                cur.execute(
+                    "ALTER TABLE `otp_codes` ADD KEY `idx_otp_pending_purpose` (`pending_signup_id`, `purpose`, `created_at`);"
+                )
+
+            cur.execute(
+                """
+                SELECT CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'otp_codes' AND CONSTRAINT_NAME = 'fk_otp_pending_signup';
+                """,
+                (settings.MYSQL_DATABASE,),
+            )
+            if not cur.fetchone():
+                cur.execute(
+                    "ALTER TABLE `otp_codes` ADD CONSTRAINT `fk_otp_pending_signup` "
+                    "FOREIGN KEY (`pending_signup_id`) REFERENCES `pending_signups`(`id`) ON DELETE CASCADE;"
+                )
+
+        raw_conn.close()
+        logger.info("Pending signups schema (006) initialized successfully.")
+    except Exception as e:
+        logger.error(f"Failed executing pending signups migration (006): {e}")

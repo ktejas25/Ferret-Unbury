@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Network, Search, Filter, ZoomIn, ZoomOut, RotateCcw,
-  Eye, FileText, Layers, Building, Hash, Sparkles
+  Network, Search, ZoomIn, ZoomOut, RotateCcw,
+  Eye, FileText, Sparkles
 } from 'lucide-react';
 import { api } from '../api/client';
-import { KnowledgeGraphResponse, GraphNode, GraphLink } from '../types';
+import { KnowledgeGraphResponse, GraphNode } from '../types';
 
 interface KnowledgeGraphPageProps {
   onOpenPreview: (fileId: number) => void;
@@ -21,7 +21,7 @@ export const KnowledgeGraphPage: React.FC<KnowledgeGraphPageProps> = ({
   const [zoom, setZoom] = useState(1);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const { data, isLoading, refetch } = useQuery<KnowledgeGraphResponse>({
+  const { data, isLoading } = useQuery<KnowledgeGraphResponse>({
     queryKey: ['knowledgeGraph', filterGroup],
     queryFn: () => api.getKnowledgeGraph(filterGroup),
   });

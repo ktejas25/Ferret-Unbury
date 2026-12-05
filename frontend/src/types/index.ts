@@ -79,7 +79,7 @@ export interface HealthStatus {
       is_fallback: boolean;
       device?: string;
     };
-    [key: string]: any;
+    [key: string]: unknown;
   };
 }
 
@@ -90,7 +90,7 @@ export interface AppSettings {
 export interface GenericResponse {
   success: boolean;
   message: string;
-  data?: any;
+  data?: unknown;
 }
 
 // -------------------------------------------------------------
@@ -172,12 +172,17 @@ export interface TagItem {
   created_at?: string;
 }
 
+export interface CollectionRules {
+  category?: string;
+  [key: string]: unknown;
+}
+
 export interface CollectionItem {
   id: number;
   name: string;
   description?: string | null;
   is_smart: boolean;
-  rules_json?: Record<string, any> | null;
+  rules_json?: CollectionRules | null;
   color: string;
   item_count: number;
   created_at?: string;
@@ -214,9 +219,9 @@ export interface DocumentListResponse {
 
 export interface DocumentDetailResponse {
   document: DocumentItem;
-  extractions?: Record<string, any> | null;
+  extractions?: Record<string, unknown> | null;
   entities?: Array<{ entity_name: string; entity_type: string; occurrences: number }>;
-  related_documents?: Array<Record<string, any>>;
+  related_documents?: Array<Record<string, unknown>>;
 }
 
 export interface DocumentPreviewResponse {
@@ -317,7 +322,7 @@ export interface GraphNode {
   group: 'document' | 'person' | 'company' | 'project' | 'topic' | 'location';
   value: number;
   file_id?: number | null;
-  details?: Record<string, any> | null;
+  details?: Record<string, unknown> | null;
 }
 
 export interface GraphLink {
@@ -382,7 +387,7 @@ export interface SavedSearchItem {
   id: number;
   name: string;
   query_text: string;
-  filters_json?: Record<string, any> | null;
+  filters_json?: Record<string, unknown> | null;
   created_at: string;
 }
 
@@ -407,12 +412,29 @@ export interface DashboardOverviewResponse {
   average_indexing_latency_ms: number;
 }
 
+export interface AnalyticsDiagnostics {
+  database?: {
+    status?: string;
+    pool_size?: number;
+  };
+  vector_index?: {
+    active_vectors?: number;
+    needs_rebuild?: boolean;
+  };
+  embedder?: {
+    status?: string;
+    model?: string;
+    dimensions?: number;
+  };
+  [key: string]: unknown;
+}
+
 export interface AnalyticsTelemetryResponse {
   metrics: DashboardOverviewResponse;
   index_status: IndexStatus;
   popular_searches: Array<{ query: string; count: number }>;
   zero_result_queries: HistoryResponse;
-  diagnostics: Record<string, any>;
+  diagnostics: AnalyticsDiagnostics;
 }
 
 // -------------------------------------------------------------
@@ -432,6 +454,7 @@ export interface OtpChallengeResponse {
   email: string;
   expires_in_seconds: number;
   resend_cooldown_seconds: number;
+  delivery_mode?: 'email' | 'console';
   message: string;
 }
 
@@ -440,6 +463,12 @@ export interface AuthSessionResponse {
   user: UserProfile;
   csrf_token: string;
   message?: string | null;
+}
+
+export interface SessionStatusResponse {
+  authenticated: boolean;
+  user?: UserProfile | null;
+  csrf_token?: string | null;
 }
 
 export interface DriveQuotaInfo {

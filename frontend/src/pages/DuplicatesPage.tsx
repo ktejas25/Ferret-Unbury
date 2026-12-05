@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Copy, Trash2, Eye, ExternalLink, HardDrive, AlertTriangle,
-  CheckCircle2, RefreshCw, FileText, ArrowRight
+  Copy, Trash2, Eye, ExternalLink, HardDrive,
+  CheckCircle2, RefreshCw, FileText
 } from 'lucide-react';
-import { api } from '../api/client';
-import { DuplicateListResponse, DuplicateGroup } from '../types';
+import { api, getErrorMessage } from '../api/client';
+import { DuplicateListResponse } from '../types';
 import { BrandLoading } from '../components/BrandLoading';
 
 interface DuplicatesPageProps {
@@ -15,7 +15,6 @@ interface DuplicatesPageProps {
 
 export const DuplicatesPage: React.FC<DuplicatesPageProps> = ({
   onOpenPreview,
-  onOpenDetails,
 }) => {
   const [filterType, setFilterType] = useState<'all' | 'exact' | 'similar'>('all');
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -46,8 +45,8 @@ export const DuplicatesPage: React.FC<DuplicatesPageProps> = ({
     try {
       await api.deleteDuplicate(fileId, true);
       refetch();
-    } catch (err: any) {
-      alert(err.message || 'Deletion failed');
+    } catch (err: unknown) {
+      alert(getErrorMessage(err, 'Deletion failed'));
     } finally {
       setDeletingId(null);
     }

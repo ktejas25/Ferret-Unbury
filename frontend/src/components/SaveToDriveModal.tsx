@@ -11,7 +11,7 @@ import {
   ExternalLink,
   Link2,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, getErrorMessage } from '../api/client';
 import {
   DocumentItem,
   DriveClientConfig,
@@ -85,8 +85,8 @@ export const SaveToDriveModal: React.FC<SaveToDriveModalProps> = ({
           const defaultFolder = folderList.find((f) => f.is_default);
           setSelectedFolderId(defaultFolder ? defaultFolder.id : '');
         }
-      } catch (err: any) {
-        setMetaError(err.message || 'Failed to load Google Drive details.');
+      } catch (err: unknown) {
+        setMetaError(getErrorMessage(err, 'Failed to load Google Drive details.'));
       } finally {
         setIsLoadingMeta(false);
       }
@@ -137,8 +137,8 @@ export const SaveToDriveModal: React.FC<SaveToDriveModalProps> = ({
       setFolders((prev) => [...prev, created]);
       setSelectedFolderId(created.id);
       setNewFolderName('');
-    } catch (err: any) {
-      setMetaError(err.message || 'Could not create Drive folder.');
+    } catch (err: unknown) {
+      setMetaError(getErrorMessage(err, 'Could not create Drive folder.'));
     } finally {
       setIsCreatingFolder(false);
     }
@@ -148,8 +148,8 @@ export const SaveToDriveModal: React.FC<SaveToDriveModalProps> = ({
     try {
       const res = await api.startGoogleOAuth('/documents');
       window.location.href = res.auth_url;
-    } catch (err: any) {
-      setMetaError(err.message || 'Could not start Google connection.');
+    } catch (err: unknown) {
+      setMetaError(getErrorMessage(err, 'Could not start Google connection.'));
     }
   };
 
@@ -224,7 +224,7 @@ export const SaveToDriveModal: React.FC<SaveToDriveModalProps> = ({
             )
           );
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         setFileStates((prev) =>
           prev.map((item) =>
             item.fileId === doc.id
@@ -232,7 +232,7 @@ export const SaveToDriveModal: React.FC<SaveToDriveModalProps> = ({
                   ...item,
                   status: 'failed',
                   progressPct: 0,
-                  errorMessage: err.message || 'Upload failed',
+                  errorMessage: getErrorMessage(err, 'Upload failed'),
                 }
               : item
           )

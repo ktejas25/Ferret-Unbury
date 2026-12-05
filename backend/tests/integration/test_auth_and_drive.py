@@ -14,7 +14,7 @@ from app.core.scanner import compute_path_hash
 from app.core.metadata_store import metadata_store
 from app.db.connection import check_database_health, get_raw_connection, init_database
 from app.main import app
-from app.services.email_service import email_service
+from app.services.email_service import EmailDeliveryError, email_service
 from app.services import google_drive_service as drive_mod
 from app.services import google_oauth_service as oauth_mod
 
@@ -43,6 +43,7 @@ def _cleanup_user(email: str):
     try:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM users WHERE email = %s", (email,))
+            cur.execute("DELETE FROM pending_signups WHERE email = %s", (email,))
     finally:
         conn.close()
 
@@ -59,9 +60,13 @@ def test_login_otp_session_csrf_and_route_protection(monkeypatch):
     client = TestClient(app)
 
     try:
-        # 1. Unauthenticated API returns 401; unauthenticated page redirects to /login?next=...
+        # 1. Unauthenticated API returns 401; /api/auth/session returns 200 {authenticated: false}; unauthenticated page redirects to /login?next=...
         unauth_api = client.get("/api/documents")
         assert unauth_api.status_code == 401
+        assert client.get("/api/auth/me").status_code == 401
+        sess_unauth = client.get("/api/auth/session")
+        assert sess_unauth.status_code == 200
+        assert sess_unauth.json()["authenticated"] is False
 
         unauth_page = client.get("/documents", follow_redirects=False)
         assert unauth_page.status_code == 302
@@ -70,14 +75,82 @@ def test_login_otp_session_csrf_and_route_protection(monkeypatch):
         # /api/health remains accessible
         assert client.get("/api/health").status_code == 200
 
-        # 2. Signup creates user and sends OTP (no session cookie yet!)
+        # 2. Signup stages pending signup and sends OTP without inserting into users yet
         signup_resp = client.post(
             "/api/auth/signup",
             json={"full_name": "Alice Ferret", "email": email, "password": "Password123"},
         )
         assert signup_resp.status_code == 200
+        assert signup_resp.json()["expires_in_seconds"] == settings.OTP_EXPIRY_SECONDS
         assert settings.SESSION_COOKIE_NAME not in client.cookies
         assert len(sent_emails) == 1
+        assert sent_emails[0][1] not in signup_resp.text
+
+        conn = get_raw_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM users WHERE email = %s", (email,))
+                assert cur.fetchone() is None
+                cur.execute("SELECT id FROM pending_signups WHERE email = %s", (email,))
+                assert cur.fetchone() is not None
+        finally:
+            conn.close()
+
+        # Cannot log in before confirming signup OTP
+        unconfirmed_login = client.post(
+            "/api/auth/login",
+            json={"email": email, "password": "Password123"},
+        )
+        assert unconfirmed_login.status_code == 401
+        assert unconfirmed_login.json()["detail"] == "Invalid email or password"
+
+        # Re-submitting signup before confirming OTP updates pending signup cleanly (no false 409)
+        retry_signup_resp = client.post(
+            "/api/auth/signup",
+            json={"full_name": "Alice Ferret", "email": email, "password": "Password123"},
+        )
+        assert retry_signup_resp.status_code == 200
+        signup_challenge = retry_signup_resp.json()["challenge_token"]
+        signup_otp = sent_emails[-1][1]
+
+        # Confirm signup OTP -> user is now inserted into users and session is created
+        signup_verify_resp = client.post(
+            "/api/auth/otp/verify",
+            json={"challenge_token": signup_challenge, "code": signup_otp},
+        )
+        assert signup_verify_resp.status_code == 200
+        assert signup_verify_resp.json()["authenticated"] is True
+        assert settings.SESSION_COOKIE_NAME in client.cookies
+
+        conn = get_raw_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id, email FROM users WHERE email = %s", (email,))
+                assert cur.fetchone() is not None
+                cur.execute("SELECT id FROM pending_signups WHERE email = %s", (email,))
+                assert cur.fetchone() is None
+        finally:
+            conn.close()
+
+        # Reusing signup OTP fails
+        assert client.post(
+            "/api/auth/otp/verify",
+            json={"challenge_token": signup_challenge, "code": signup_otp},
+        ).status_code == 400
+
+        # Duplicate signup after confirmation returns 409
+        dup_signup = client.post(
+            "/api/auth/signup",
+            json={"full_name": "Alice Ferret", "email": email, "password": "Password123"},
+        )
+        assert dup_signup.status_code == 409
+
+        # Log out so we can exercise the password + login OTP flow
+        assert client.post(
+            "/api/auth/logout",
+            headers={"X-CSRF-Token": signup_verify_resp.json()["csrf_token"]},
+        ).status_code == 200
+        client.cookies.clear()
 
         # 3. Wrong password returns generic error
         bad_login = client.post(
@@ -95,7 +168,7 @@ def test_login_otp_session_csrf_and_route_protection(monkeypatch):
         assert unknown_login.status_code == 401
         assert unknown_login.json()["detail"] == "Invalid email or password"
 
-        # 4. Valid password triggers OTP without setting session cookie
+        # 4. Valid password triggers login OTP without setting session cookie
         login_resp = client.post(
             "/api/auth/login",
             json={"email": email, "password": "Password123"},
@@ -105,7 +178,7 @@ def test_login_otp_session_csrf_and_route_protection(monkeypatch):
         otp_code = sent_emails[-1][1]
         assert settings.SESSION_COOKIE_NAME not in client.cookies
 
-        # 5. Verify OTP -> creates session cookie & returns CSRF token
+        # 5. Verify login OTP -> creates session cookie & returns CSRF token
         verify_resp = client.post(
             "/api/auth/otp/verify",
             json={"challenge_token": challenge_token, "code": otp_code},
@@ -117,7 +190,7 @@ def test_login_otp_session_csrf_and_route_protection(monkeypatch):
         csrf_token = body["csrf_token"]
         assert settings.SESSION_COOKIE_NAME in client.cookies
 
-        # Reusing the same OTP fails
+        # Reusing the same login OTP fails
         reuse_resp = client.post(
             "/api/auth/otp/verify",
             json={"challenge_token": challenge_token, "code": otp_code},
@@ -335,15 +408,18 @@ def test_google_oauth_callback_drive_upload_quota_and_disconnect(monkeypatch):
         large_file = Path(temp_dir) / "archive.pdf"
         large_file.write_bytes(b"X" * (6 * 1024 * 1024))  # 6 MB -> resumable upload
 
-        from datetime import datetime
+        from app.services.index_service import index_service
+        from datetime import datetime, timezone
         small_row = metadata_store.upsert_file(
             folder_id_db, compute_path_hash(str(small_file)), str(small_file),
-            "notes.txt", ".txt", small_file.stat().st_size, datetime.utcnow()
+            "notes.txt", ".txt", small_file.stat().st_size, datetime.now(timezone.utc).replace(tzinfo=None)
         )
         large_row = metadata_store.upsert_file(
             folder_id_db, compute_path_hash(str(large_file)), str(large_file),
-            "archive.pdf", ".pdf", large_file.stat().st_size, datetime.utcnow()
+            "archive.pdf", ".pdf", large_file.stat().st_size, datetime.now(timezone.utc).replace(tzinfo=None)
         )
+        assert small_row is not None
+        assert large_row is not None
 
         # Insufficient quota test
         mock_state["quota_usage"] = 99 * 1024 * 1024  # Only 1 MB free
@@ -385,7 +461,7 @@ def test_google_oauth_callback_drive_upload_quota_and_disconnect(monkeypatch):
     finally:
         if folder_id_db:
             try:
-                metadata_store.remove_folder(folder_id_db)
+                index_service.remove_folder(folder_id_db)
             except Exception:
                 pass
         import shutil
@@ -483,5 +559,211 @@ def test_google_oidc_login_flow(monkeypatch):
         pw_attempt = client.post("/api/auth/login", json={"email": email, "password": "SomePassword123"})
         assert pw_attempt.status_code == 401
         assert pw_attempt.json()["detail"] == "Invalid email or password"
+    finally:
+        _cleanup_user(email)
+
+
+def test_signup_email_failure_does_not_create_user(monkeypatch):
+    def _fail_email(*args, **kwargs):
+        raise EmailDeliveryError("SMTP unreachable")
+
+    monkeypatch.setattr(email_service, "send_otp_email", _fail_email)
+
+    email = f"int_fail_otp_{secrets.token_hex(5)}@example.com"
+    client = TestClient(app)
+
+    try:
+        resp = client.post(
+            "/api/auth/signup",
+            json={"full_name": "Bob Fail", "email": email, "password": "Password123"},
+        )
+        assert resp.status_code == 503
+        assert settings.SESSION_COOKIE_NAME not in client.cookies
+
+        conn = get_raw_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM users WHERE email = %s", (email,))
+                assert cur.fetchone() is None
+        finally:
+            conn.close()
+    finally:
+        _cleanup_user(email)
+
+
+def test_gmail_smtp_otp_flow_end_to_end(monkeypatch, caplog):
+    import re
+    import smtplib
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta, timezone
+
+    from app.core.crypto import hash_token
+    from app.services.email import smtp_provider as smtp_mod
+
+    monkeypatch.setattr(settings, "OTP_EXPIRY_MINUTES", 1)
+    monkeypatch.setattr(settings, "OTP_EXPIRY_SECONDS", 60)
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "smtp")
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PORT", 587)
+    monkeypatch.setattr(settings, "SMTP_USE_TLS", True)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "sender@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "apppasssecret1234")
+    monkeypatch.setattr(settings, "EMAIL_FROM", "sender@gmail.com")
+
+    sent_messages = []
+
+    class FakeSmtp:
+        def __init__(self, host, port, timeout=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def ehlo(self):
+            pass
+
+        def starttls(self, context=None):
+            pass
+
+        def login(self, user, password):
+            assert user == "sender@gmail.com"
+            assert password == "apppasssecret1234"
+
+        def send_message(self, msg):
+            sent_messages.append(msg)
+
+    monkeypatch.setattr(smtp_mod.smtplib, "SMTP", FakeSmtp)
+
+    email = f"int_smtp_{secrets.token_hex(5)}@example.com"
+    client = TestClient(app)
+
+    try:
+        with caplog.at_level("INFO"):
+            signup_resp = client.post(
+                "/api/auth/signup",
+                json={"full_name": "Gmail Tester", "email": email, "password": "Password123"},
+            )
+            assert signup_resp.status_code == 200
+            signup_body = signup_resp.json()
+            assert signup_body["delivery_mode"] == "email"
+            assert signup_body["expires_in_seconds"] == 60
+            assert len(sent_messages) == 1
+
+            plain_body = sent_messages[-1].get_body(preferencelist=("plain",)).get_content()
+            match = re.search(r"\b(\d{6})\b", plain_body)
+            assert match is not None
+            otp_code = match.group(1)
+            assert otp_code not in signup_resp.text
+
+            # Failed OTP resend does NOT invalidate the usable OTP
+            conn = get_raw_connection()
+            try:
+                with conn.cursor() as cur:
+                    past = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=65)
+                    cur.execute(
+                        "UPDATE otp_codes SET created_at = %s WHERE challenge_token_hash = %s",
+                        (past, hash_token(signup_body["challenge_token"])),
+                    )
+            finally:
+                conn.close()
+
+            class OutageSmtp(FakeSmtp):
+                def login(self, user, password):
+                    raise smtplib.SMTPConnectError(421, b"Temporary SMTP outage")
+
+            monkeypatch.setattr(smtp_mod.smtplib, "SMTP", OutageSmtp)
+            failed_resend = client.post(
+                "/api/auth/otp/resend",
+                json={"challenge_token": signup_body["challenge_token"]},
+            )
+            assert failed_resend.status_code == 503
+
+            conn = get_raw_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT is_used FROM otp_codes WHERE challenge_token_hash = %s",
+                        (hash_token(signup_body["challenge_token"]),),
+                    )
+                    still_usable = cur.fetchone()
+                    assert still_usable is not None and still_usable["is_used"] == 0
+            finally:
+                conn.close()
+
+            # Successful replacement resend invalidates the old OTP and issues a new one
+            monkeypatch.setattr(smtp_mod.smtplib, "SMTP", FakeSmtp)
+            ok_resend = client.post(
+                "/api/auth/otp/resend",
+                json={"challenge_token": signup_body["challenge_token"]},
+            )
+            assert ok_resend.status_code == 200
+            new_challenge = ok_resend.json()["challenge_token"]
+            new_plain = sent_messages[-1].get_body(preferencelist=("plain",)).get_content()
+            new_match = re.search(r"\b(\d{6})\b", new_plain)
+            assert new_match is not None
+            new_otp = new_match.group(1)
+
+            # Superseded OTP must be rejected
+            assert (
+                client.post(
+                    "/api/auth/otp/verify",
+                    json={"challenge_token": signup_body["challenge_token"], "code": otp_code},
+                ).status_code
+                == 400
+            )
+
+            # Concurrent verification of the same valid replacement OTP: only one succeeds
+            def _verify_once() -> int:
+                return TestClient(app).post(
+                    "/api/auth/otp/verify",
+                    json={"challenge_token": new_challenge, "code": new_otp},
+                ).status_code
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                statuses = sorted(list(pool.map(lambda _: _verify_once(), range(2))))
+            assert statuses == [200, 400]
+
+            # Complete standard login + verify OTP to establish authenticated session on `client`
+            login_ok = client.post(
+                "/api/auth/login",
+                json={"email": email, "password": "Password123"},
+            )
+            assert login_ok.status_code == 200
+            login_plain = sent_messages[-1].get_body(preferencelist=("plain",)).get_content()
+            login_match = re.search(r"\b(\d{6})\b", login_plain)
+            assert login_match is not None
+            login_otp = login_match.group(1)
+
+            verify_resp = client.post(
+                "/api/auth/otp/verify",
+                json={"challenge_token": login_ok.json()["challenge_token"], "code": login_otp},
+            )
+            assert verify_resp.status_code == 200
+            assert settings.SESSION_COOKIE_NAME in client.cookies
+            csrf_token = verify_resp.json()["csrf_token"]
+            assert client.get("/api/auth/me").status_code == 200
+            assert client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf_token}).status_code == 200
+            client.cookies.clear()
+
+            # Simulate Gmail SMTP auth failure on login -> 503 and zero session issued
+            class FailLoginSmtp(FakeSmtp):
+                def login(self, user, password):
+                    raise smtplib.SMTPAuthenticationError(535, b"Bad credentials")
+
+            monkeypatch.setattr(smtp_mod.smtplib, "SMTP", FailLoginSmtp)
+            failed_login = client.post(
+                "/api/auth/login",
+                json={"email": email, "password": "Password123"},
+            )
+            assert failed_login.status_code == 503
+            assert settings.SESSION_COOKIE_NAME not in client.cookies
+
+        assert otp_code not in caplog.text
+        assert new_otp not in caplog.text
+        assert login_otp not in caplog.text
+        assert "apppasssecret1234" not in caplog.text
     finally:
         _cleanup_user(email)

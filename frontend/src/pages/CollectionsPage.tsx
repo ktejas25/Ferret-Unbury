@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Bookmark, Tag, Plus, Trash2, Edit3, Sparkles, Folder,
-  Check, X, FileText, Layers, Hash
+  Bookmark, Tag, Plus, Trash2, Sparkles,
+  X
 } from 'lucide-react';
 import { api } from '../api/client';
 import { CollectionItem, TagItem } from '../types';
@@ -12,10 +12,7 @@ interface CollectionsPageProps {
   onOpenDetails: (fileId: number) => void;
 }
 
-export const CollectionsPage: React.FC<CollectionsPageProps> = ({
-  onOpenPreview,
-  onOpenDetails,
-}) => {
+export const CollectionsPage: React.FC<CollectionsPageProps> = () => {
   const [activeTab, setActiveTab] = useState<'collections' | 'tags'>('collections');
 
   // New Collection Form

@@ -2,9 +2,8 @@ import os
 import time
 import logging
 import threading
-from datetime import datetime
 from pathlib import Path
-from typing import Dict, Optional, Set
+from typing import Any, Dict, Optional
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileSystemEvent
 
@@ -53,45 +52,51 @@ class FileChangeHandler(FileSystemEventHandler):
             return False
 
     def on_created(self, event: FileSystemEvent) -> None:
-        if event.is_directory or self._is_ignored(event.src_path):
+        src = os.fsdecode(event.src_path)
+        if event.is_directory or self._is_ignored(src):
             return
-        if self._should_debounce(event.src_path):
+        if self._should_debounce(src):
             return
-        file_lifecycle.handle_file_created_or_modified(self.folder_id, event.src_path)
+        file_lifecycle.handle_file_created_or_modified(self.folder_id, src)
 
     def on_modified(self, event: FileSystemEvent) -> None:
-        if event.is_directory or self._is_ignored(event.src_path):
+        src = os.fsdecode(event.src_path)
+        if event.is_directory or self._is_ignored(src):
             return
-        if self._should_debounce(event.src_path):
+        if self._should_debounce(src):
             return
-        file_lifecycle.handle_file_created_or_modified(self.folder_id, event.src_path)
+        file_lifecycle.handle_file_created_or_modified(self.folder_id, src)
 
     def on_deleted(self, event: FileSystemEvent) -> None:
-        if event.is_directory or self._is_ignored(event.src_path):
+        src = os.fsdecode(event.src_path)
+        if event.is_directory or self._is_ignored(src):
             return
-        logger.info(f"File deleted event: {event.src_path}")
-        file_lifecycle.handle_file_deleted(event.src_path)
+        logger.info(f"File deleted event: {src}")
+        file_lifecycle.handle_file_deleted(src)
 
     def on_moved(self, event: FileSystemEvent) -> None:
         if event.is_directory:
             return
-        file_lifecycle.handle_file_moved(event.src_path, event.dest_path, self.folder_id)
+        src = os.fsdecode(event.src_path)
+        dest = os.fsdecode(event.dest_path)
+        file_lifecycle.handle_file_moved(src, dest, self.folder_id)
 
 
 class WatcherManager:
     """Manages active filesystem observers for all monitored folders."""
 
     def __init__(self):
-        self._observer: Optional[Observer] = None
+        self._observer: Optional[Any] = None
         self._watches: Dict[int, Any] = {}
         self._lock = threading.Lock()
 
     def start(self) -> None:
         with self._lock:
             if self._observer is None:
-                self._observer = Observer()
-                self._observer.daemon = True
-                self._observer.start()
+                obs = Observer()
+                obs.daemon = True
+                obs.start()
+                self._observer = obs
                 logger.info("Watchdog observer service started.")
 
     def stop(self) -> None:
@@ -114,9 +119,12 @@ class WatcherManager:
             if not os.path.exists(folder_path):
                 return
 
+            obs = self._observer
+            if obs is None:
+                return
             handler = FileChangeHandler(folder_id, folder_path)
             try:
-                watch = self._observer.schedule(handler, folder_path, recursive=True)
+                watch = obs.schedule(handler, folder_path, recursive=True)
                 self._watches[folder_id] = watch
                 logger.info(f"Started monitoring folder ID {folder_id}: {folder_path}")
             except Exception as e:

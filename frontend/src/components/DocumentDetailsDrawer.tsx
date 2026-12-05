@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import {
-  X, FileText, Star, Folder, Calendar, HardDrive, Tag,
+  X, FileText, Star, Tag,
   ExternalLink, Eye, Check, Edit2, Sparkles, Hash
 } from 'lucide-react';
 import { api } from '../api/client';
-import { DocumentDetailResponse, TagItem, CollectionItem } from '../types';
+import { DocumentDetailResponse, TagItem } from '../types';
 
 interface DocumentDetailsDrawerProps {
   fileId: number | null;

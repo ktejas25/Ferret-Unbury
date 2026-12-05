@@ -13,7 +13,7 @@ import {
   FileUp,
   Loader2,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, getErrorMessage } from '../api/client';
 import { DriveUploadAuditItem, GoogleConnectionStatus } from '../types';
 
 export const ConnectedAccountsPage: React.FC = () => {
@@ -64,8 +64,8 @@ export const ConnectedAccountsPage: React.FC = () => {
     try {
       const res = await api.startGoogleOAuth('/connected-accounts');
       window.location.href = res.auth_url;
-    } catch (err: any) {
-      setOauthBanner({ type: 'error', message: err.message || 'Failed to start Google OAuth flow.' });
+    } catch (err: unknown) {
+      setOauthBanner({ type: 'error', message: getErrorMessage(err, 'Failed to start Google OAuth flow.') });
       setIsConnecting(false);
     }
   };
@@ -81,8 +81,8 @@ export const ConnectedAccountsPage: React.FC = () => {
       setOauthBanner({ type: 'success', message: res.message });
       await refetchStatus();
       await refetchUploads();
-    } catch (err: any) {
-      setOauthBanner({ type: 'error', message: err.message || 'Failed to disconnect Google account.' });
+    } catch (err: unknown) {
+      setOauthBanner({ type: 'error', message: getErrorMessage(err, 'Failed to disconnect Google account.') });
     } finally {
       setIsDisconnecting(false);
     }

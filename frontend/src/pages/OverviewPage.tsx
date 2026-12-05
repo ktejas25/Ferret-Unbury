@@ -2,9 +2,9 @@ import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Files, HardDrive, Calendar, AlertTriangle, Copy, Folder,
-  Search, Sparkles, ArrowRight, RefreshCw, Eye, Star,
+  Search, Sparkles, ArrowRight, RefreshCw, Eye,
   PieChart, Layers, Clock, FileText, Code2, Image as ImageIcon,
-  CheckCircle2, Network, Cloud, ExternalLink
+  Network, Cloud
 } from 'lucide-react';
 import { api } from '../api/client';
 import { DashboardOverviewResponse } from '../types';

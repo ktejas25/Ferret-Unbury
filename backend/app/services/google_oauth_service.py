@@ -4,7 +4,7 @@ import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import urlencode
 
 import httpx
@@ -172,7 +172,7 @@ class GoogleOAuthService:
                     raise GoogleOAuthError("OAuth authorization session expired. Please try again.", status_code=400, flow_type=flow_type)
 
                 if flow_type == "drive_connect":
-                    if authenticated_user_id is None or state_row["user_id"] is None or int(authenticated_user_id) != int(state_row["user_id"]):
+                    if authenticated_user_id is None or state_row["user_id"] is None or authenticated_user_id != int(state_row["user_id"]):
                         raise GoogleOAuthError("Session mismatch during OAuth callback. Please sign in and retry.", status_code=401, flow_type=flow_type)
 
                 # Mark state used atomically

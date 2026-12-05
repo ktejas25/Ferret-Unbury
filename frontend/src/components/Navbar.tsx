@@ -5,14 +5,8 @@ import {
   FolderTree,
   History,
   Settings,
-  Sparkles,
   Cloud,
-  CloudOff,
-  ShieldCheck,
-  AlertTriangle,
-  Compass,
-  Database,
-  Cpu
+  ShieldCheck
 } from 'lucide-react';
 import { HealthStatus, SyncStats } from '../types';
 

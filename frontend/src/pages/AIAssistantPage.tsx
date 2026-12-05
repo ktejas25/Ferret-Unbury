@@ -1,11 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import {
   Sparkles, Send, Plus, MessageSquare, Trash2, ExternalLink,
-  Eye, FileText, CornerDownLeft, AlertCircle, HelpCircle, User, Bot
+  Eye, FileText, CornerDownLeft, User, Bot
 } from 'lucide-react';
-import { api } from '../api/client';
-import { ChatMessageItem, ConversationItem, SourceCitation } from '../types';
+import { api, getErrorMessage } from '../api/client';
+import { ChatMessageItem, ConversationItem } from '../types';
 
 interface AIAssistantPageProps {
   onOpenPreview: (fileId: number) => void;
@@ -31,7 +30,7 @@ export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ onOpenPreview 
   useEffect(() => {
     api.getConversations().then(res => {
       setConversations(res || []);
-      if (res && res.length > 0 && !activeConvId) {
+      if (res && res.length > 0) {
         selectConversation(res[0].id);
       }
     }).catch(console.error);
@@ -91,12 +90,12 @@ export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ onOpenPreview 
 
       // Refresh conversations list
       api.getConversations().then(resConvs => setConversations(resConvs || []));
-    } catch (err: any) {
+    } catch (err: unknown) {
       setMessages(prev => [
         ...prev,
         {
           role: 'assistant',
-          content: `Error: ${err.message || 'Failed to process document query'}`,
+          content: `Error: ${getErrorMessage(err, 'Failed to process document query')}`,
           created_at: new Date().toISOString(),
         }
       ]);
@@ -176,7 +175,7 @@ export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ onOpenPreview 
           </label>
           <select
             value={scopeType}
-            onChange={(e) => setScopeType(e.target.value as any)}
+            onChange={(e) => setScopeType(e.target.value as 'all' | 'file' | 'collection')}
             className="w-full bg-slate-900 border border-slate-800 rounded-lg p-1.5 text-xs text-slate-300 focus:outline-none focus:border-violet-500"
           >
             <option value="all">Entire Document Library</option>

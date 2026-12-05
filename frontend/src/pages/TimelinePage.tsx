@@ -1,8 +1,7 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Calendar, Eye, ExternalLink, FileText, RefreshCw,
-  Clock, ShieldCheck
+  Calendar, Eye, ExternalLink, FileText, RefreshCw
 } from 'lucide-react';
 import { api } from '../api/client';
 import { DocumentTimelineResponse } from '../types';

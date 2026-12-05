@@ -1,5 +1,5 @@
 import enum
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List
 from sqlalchemy import (
     Column, Integer, BigInteger, String, Text, DateTime,
@@ -8,6 +8,10 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class ScanStatus(str, enum.Enum):
@@ -42,7 +46,7 @@ class IndexedFolder(Base):
     is_active = Column(Boolean, nullable=False, default=True)
     scan_status = Column(Enum(ScanStatus), nullable=False, default=ScanStatus.NEVER)
     file_count = Column(BigInteger, nullable=False, default=0)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
     last_scanned_at = Column(DateTime, nullable=True)
     last_scan_error = Column(String(1024), nullable=True)
 
@@ -61,7 +65,7 @@ class FileRecord(Base):
     extension = Column(String(20), nullable=False, default="", index=True)
     size_bytes = Column(BigInteger, nullable=False, default=0)
     modified_at = Column(DateTime, nullable=False, index=True)
-    discovered_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    discovered_at = Column(DateTime, nullable=False, default=_utc_now)
     indexed_at = Column(DateTime, nullable=True)
     content_hash = Column(String(64), nullable=True)
     vector_id = Column(BigInteger, nullable=True, index=True)
@@ -87,7 +91,7 @@ class SearchHistory(Base):
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     query_text = Column(String(1024), nullable=False)
     result_count = Column(Integer, nullable=False, default=0)
-    searched_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    searched_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
 
 
 class AppSetting(Base):
@@ -95,7 +99,7 @@ class AppSetting(Base):
 
     setting_key = Column(String(128), primary_key=True)
     setting_value = Column(Text, nullable=False)
-    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
 
 
 class FailedExtraction(Base):
@@ -105,7 +109,7 @@ class FailedExtraction(Base):
     file_id = Column(BigInteger, ForeignKey("files.id", ondelete="CASCADE"), nullable=False, index=True)
     error_type = Column(String(64), nullable=False)
     error_message = Column(String(1024), nullable=False)
-    occurred_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    occurred_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
 
     file = relationship("FileRecord", back_populates="failures")
 
@@ -118,7 +122,7 @@ class OperationLog(Base):
     folder_id = Column(Integer, ForeignKey("indexed_folders.id", ondelete="SET NULL"), nullable=True)
     status = Column(Enum(OperationStatus), nullable=False)
     details_json = Column(JSON, nullable=True)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
     completed_at = Column(DateTime, nullable=True)
 
     folder = relationship("IndexedFolder", back_populates="operations")

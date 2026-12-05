@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Path, Depends
 from app.models.schemas import (
     CollectionItem, CreateCollectionRequest, UpdateCollectionRequest,
@@ -56,7 +56,7 @@ def create_collection(req: CreateCollectionRequest):
 
 
 @router.put("/collections/{collection_id}", response_model=CollectionItem, dependencies=[Depends(verify_api_authorization)])
-def update_collection(collection_id: int = Path(..., ge=1), req: UpdateCollectionRequest = None):
+def update_collection(collection_id: int = Path(..., ge=1), req: Optional[UpdateCollectionRequest] = None):
     """Updates an existing collection."""
     if not req:
         raise HTTPException(status_code=400, detail="Update payload required")
@@ -83,7 +83,7 @@ def delete_collection(collection_id: int = Path(..., ge=1)):
 
 
 @router.post("/collections/{collection_id}/add", response_model=GenericSuccessResponse, dependencies=[Depends(verify_api_authorization)])
-def add_files_to_collection(collection_id: int = Path(..., ge=1), req: CollectionFileActionRequest = None):
+def add_files_to_collection(collection_id: int = Path(..., ge=1), req: Optional[CollectionFileActionRequest] = None):
     """Adds files to a collection."""
     if not req or not req.file_ids:
         raise HTTPException(status_code=400, detail="file_ids list cannot be empty")
@@ -92,7 +92,7 @@ def add_files_to_collection(collection_id: int = Path(..., ge=1), req: Collectio
 
 
 @router.post("/collections/{collection_id}/remove", response_model=GenericSuccessResponse, dependencies=[Depends(verify_api_authorization)])
-def remove_files_from_collection(collection_id: int = Path(..., ge=1), req: CollectionFileActionRequest = None):
+def remove_files_from_collection(collection_id: int = Path(..., ge=1), req: Optional[CollectionFileActionRequest] = None):
     """Removes files from a collection."""
     if not req or not req.file_ids:
         raise HTTPException(status_code=400, detail="file_ids list cannot be empty")

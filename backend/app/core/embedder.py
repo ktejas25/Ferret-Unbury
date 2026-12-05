@@ -29,7 +29,7 @@ class LocalEmbedder:
 
     def _initialize_model(self) -> None:
         try:
-            from sentence_transformers import SentenceTransformer
+            from sentence_transformers import SentenceTransformer  # type: ignore[import-not-found]
             logger.info(f"Loading SentenceTransformer model '{self.model_name}'...")
             self._model = SentenceTransformer(self.model_name)
             self._is_st_model = True

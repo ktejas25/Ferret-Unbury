@@ -2,7 +2,7 @@ import os
 import time
 import os
 import hashlib
-from datetime import datetime
+from datetime import datetime, timezone
 import pytest
 
 from app.core.metadata_store import metadata_store
@@ -34,7 +34,7 @@ def test_stored_procedures_lifecycle():
         filename=f"{unique_tag}.txt",
         extension=".txt",
         size_bytes=1024,
-        modified_at=datetime.utcnow()
+        modified_at=datetime.now(timezone.utc).replace(tzinfo=None)
     )
     assert file_res is not None
     file_id = file_res["id"]
@@ -53,6 +53,7 @@ def test_stored_procedures_lifecycle():
         preview="This is preview content for unit test."
     )
     updated_file = metadata_store.get_file_by_id(file_id)
+    assert updated_file is not None
     assert updated_file["extraction_status"] == "done"
     assert updated_file["vector_id"] == file_id
 
@@ -69,6 +70,7 @@ def test_stored_procedures_lifecycle():
     del_res = metadata_store.soft_delete_file(f_hash)
     assert del_res is not None
     soft_deleted_file = metadata_store.get_file_by_id(file_id)
+    assert soft_deleted_file is not None
     assert soft_deleted_file["is_deleted"] == 1
 
     # 8. Clean up folder

@@ -10,6 +10,7 @@ from app.models.auth_schemas import (
     OtpChallengeResponse,
     OtpResendRequest,
     OtpVerifyRequest,
+    SessionStatusResponse,
     SignupRequest,
     UserProfile,
 )
@@ -142,6 +143,28 @@ def get_me(request: Request):
         raise HTTPException(status_code=401, detail="Authentication required")
 
     return AuthSessionResponse(
+        authenticated=True,
+        user=UserProfile(
+            id=session["user_id"],
+            email=session["email"],
+            full_name=session["full_name"],
+            created_at=session.get("created_at"),
+        ),
+        csrf_token=session["csrf_token"],
+    )
+
+
+@router.get("/session", response_model=SessionStatusResponse)
+def get_session_status(request: Request):
+    """Non-throwing session status probe for frontend boot (returns 200 whether signed in or out)."""
+    session = getattr(request.state, "auth_session", None)
+    if not session:
+        raw_session = request.cookies.get(settings.SESSION_COOKIE_NAME)
+        session = auth_service.get_session(raw_session) if raw_session else None
+    if not session:
+        return SessionStatusResponse(authenticated=False, user=None, csrf_token=None)
+
+    return SessionStatusResponse(
         authenticated=True,
         user=UserProfile(
             id=session["user_id"],

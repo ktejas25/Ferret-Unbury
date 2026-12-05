@@ -29,7 +29,7 @@ class OrganizationService:
             cat = d.get("category") or "General Document"
             # Determine year from modified_at
             mod = d.get("modified_at")
-            year_str = str(mod.year) if hasattr(mod, "year") else "2026"
+            year_str = str(mod.year) if mod is not None and hasattr(mod, "year") else "2026"
 
             # Clean category directory name
             cat_dir = cat.replace(" ", "_")
@@ -87,6 +87,7 @@ class OrganizationService:
         # Record operation in audit logs
         metadata_store.log_operation(
             operation="file_reorganization",
+            folder_id=None,
             status="completed" if not errors else "partial",
             details={"executed_count": executed_count, "errors": errors}
         )

@@ -128,23 +128,29 @@ const MainApplication: React.FC = () => {
     }
   }, [setActiveTab]);
 
-  // Verify existing session on boot
+  // Verify existing session on boot without triggering a noisy 401 console error
   useEffect(() => {
     let mounted = true;
     const checkSession = async () => {
       try {
-        const session = await api.getMe();
+        const session = await api.getSession();
         if (!mounted) return;
-        setCurrentUser(session.user);
-        setAuthStatus('authenticated');
-        if (PUBLIC_AUTH_TABS.has(getTabFromPath())) {
-          const nextPath = getSafeNextPath();
-          if (nextPath) {
-            window.history.replaceState({}, '', nextPath);
-            setActiveTabState(getTabFromPath());
-          } else {
-            setActiveTab('overview');
+        if (session.authenticated && session.user) {
+          setCurrentUser(session.user);
+          setAuthStatus('authenticated');
+          if (PUBLIC_AUTH_TABS.has(getTabFromPath())) {
+            const nextPath = getSafeNextPath();
+            if (nextPath) {
+              window.history.replaceState({}, '', nextPath);
+              setActiveTabState(getTabFromPath());
+            } else {
+              setActiveTab('overview');
+            }
           }
+        } else {
+          setCurrentUser(null);
+          setAuthStatus('unauthenticated');
+          redirectToLogin();
         }
       } catch {
         if (!mounted) return;
@@ -186,8 +192,9 @@ const MainApplication: React.FC = () => {
 
   // Dismiss brand splash screen once application mounts
   useEffect(() => {
-    if (typeof (window as any).dismissBrandSplash === 'function') {
-      (window as any).dismissBrandSplash();
+    const win = window as Window & { dismissBrandSplash?: () => void };
+    if (typeof win.dismissBrandSplash === 'function') {
+      win.dismissBrandSplash();
     }
   }, []);
 

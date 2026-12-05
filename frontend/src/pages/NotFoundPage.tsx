@@ -1,6 +1,6 @@
 import React from 'react';
 import { Logo } from '../components/Logo';
-import { Home, ArrowLeft } from 'lucide-react';
+import { Home } from 'lucide-react';
 
 interface NotFoundPageProps {
   onNavigateHome: () => void;

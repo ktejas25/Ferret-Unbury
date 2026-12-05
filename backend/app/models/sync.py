@@ -1,7 +1,11 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 from pydantic import BaseModel, Field
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class SyncStatus(str, Enum):
@@ -62,7 +66,7 @@ class SyncItem(BaseModel):
     error_message: Optional[str] = None
     retry_count: int = 0
     last_sync_attempt: Optional[datetime] = None
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=_utc_now)
 
 
 class SyncHistoryEntry(BaseModel):
@@ -72,7 +76,7 @@ class SyncHistoryEntry(BaseModel):
     status: str
     bytes_transferred: int = 0
     error_message: Optional[str] = None
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=_utc_now)
     action_taken: str
 
 

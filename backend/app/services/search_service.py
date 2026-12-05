@@ -4,7 +4,7 @@ import time
 import logging
 import platform
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Dict, Any, Tuple
 
@@ -137,7 +137,7 @@ class SearchService:
                 if date_to and clean_mod >= date_to:
                     continue
             else:
-                clean_mod = datetime.utcnow()
+                clean_mod = datetime.now(timezone.utc).replace(tzinfo=None)
 
             fid = r["id"]
             score = score_map.get(fid, 0.5)
