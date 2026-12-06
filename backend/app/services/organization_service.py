@@ -1,7 +1,7 @@
 import os
 import shutil
 import logging
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from app.core.metadata_store import metadata_store
 from app.core.security import validate_path_within_roots
 
@@ -9,19 +9,19 @@ logger = logging.getLogger("file_archaeologist.organization")
 
 
 class OrganizationService:
-    def propose_organization(self, folder_id: int) -> Dict[str, Any]:
+    def propose_organization(self, folder_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         """
         Analyzes files in a monitored directory and proposes a structured folder hierarchy
         organized by Document Category and Financial Year / Year.
         Strictly a dry-run proposal; does NOT modify or move any files.
         """
-        folders = metadata_store.list_folders()
+        folders = metadata_store.list_folders(user_id=user_id)
         target_folder = next((f for f in folders if f["id"] == folder_id), None)
         if not target_folder:
             raise FileNotFoundError(f"Monitored folder {folder_id} not found")
 
         root_path = target_folder["path"]
-        docs, _ = metadata_store.list_documents(page=1, page_size=200, folder_id=folder_id)
+        docs, _ = metadata_store.list_documents(page=1, page_size=200, folder_id=folder_id, user_id=user_id)
 
         proposals = []
         for d in docs:
@@ -51,12 +51,12 @@ class OrganizationService:
             "total_proposals": len(proposals)
         }
 
-    def execute_organization(self, approved_moves: List[Dict[str, str]]) -> Dict[str, Any]:
+    def execute_organization(self, approved_moves: List[Dict[str, str]], user_id: Optional[int] = None) -> Dict[str, Any]:
         """
         Executes approved file moves ONLY after explicit confirmation.
         Validates all paths against monitored directories and records operations in audit logs.
         """
-        monitored_paths = [f["path"] for f in metadata_store.list_folders() if f.get("is_active")]
+        monitored_paths = [f["path"] for f in metadata_store.list_folders(user_id=user_id) if f.get("is_active")]
         executed_count = 0
         errors = []
 
@@ -68,7 +68,9 @@ class OrganizationService:
                 continue
 
             # Validate security boundaries
-            if not validate_path_within_roots(curr_path, monitored_paths) or not validate_path_within_roots(prop_path, monitored_paths):
+            ok_curr, _, _ = validate_path_within_roots(curr_path, monitored_paths)
+            ok_prop, _, _ = validate_path_within_roots(os.path.dirname(prop_path), monitored_paths)
+            if not ok_curr or not ok_prop:
                 errors.append(f"Security boundary check failed for: {curr_path}")
                 continue
 
@@ -89,7 +91,8 @@ class OrganizationService:
             operation="file_reorganization",
             folder_id=None,
             status="completed" if not errors else "partial",
-            details={"executed_count": executed_count, "errors": errors}
+            details={"executed_count": executed_count, "errors": errors},
+            user_id=user_id,
         )
 
         return {

@@ -67,62 +67,132 @@ class SyncService:
         finally:
             conn.close()
 
+    def _uid(self, user_id: Optional[int]) -> int:
+        return int(user_id) if user_id is not None else 0
+
     def _init_db(self):
         with self._lock, self._get_connection() as conn:
+            # Check if pre-isolation sync_settings exists without user_id column
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(sync_settings)").fetchall()}
+            if cols and "user_id" not in cols:
+                conn.execute("ALTER TABLE sync_settings RENAME TO _old_sync_settings;")
+                conn.execute(
+                    """
+                    CREATE TABLE sync_settings (
+                        user_id INTEGER NOT NULL DEFAULT 0,
+                        key TEXT NOT NULL,
+                        value TEXT NOT NULL,
+                        PRIMARY KEY (user_id, key)
+                    );
+                    """
+                )
+                conn.execute("INSERT INTO sync_settings (user_id, key, value) SELECT 0, key, value FROM _old_sync_settings;")
+                conn.execute("DROP TABLE _old_sync_settings;")
+            else:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_settings (
+                        user_id INTEGER NOT NULL DEFAULT 0,
+                        key TEXT NOT NULL,
+                        value TEXT NOT NULL,
+                        PRIMARY KEY (user_id, key)
+                    );
+                    """
+                )
+
+            item_cols = {r[1] for r in conn.execute("PRAGMA table_info(sync_items)").fetchall()}
+            if item_cols and "user_id" not in item_cols:
+                conn.execute("ALTER TABLE sync_items RENAME TO _old_sync_items;")
+                conn.execute(
+                    """
+                    CREATE TABLE sync_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL DEFAULT 0,
+                        local_path TEXT NOT NULL,
+                        filename TEXT NOT NULL,
+                        folder_path TEXT NOT NULL,
+                        content_hash TEXT NOT NULL,
+                        size_bytes INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        cloud_file_id TEXT,
+                        bytes_transferred INTEGER DEFAULT 0,
+                        error_message TEXT,
+                        retry_count INTEGER DEFAULT 0,
+                        last_sync_attempt TEXT,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE (user_id, local_path)
+                    );
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO sync_items (
+                        id, user_id, local_path, filename, folder_path, content_hash, size_bytes,
+                        status, cloud_file_id, bytes_transferred, error_message, retry_count,
+                        last_sync_attempt, updated_at
+                    )
+                    SELECT id, 0, local_path, filename, folder_path, content_hash, size_bytes,
+                           status, cloud_file_id, bytes_transferred, error_message, retry_count,
+                           last_sync_attempt, updated_at
+                    FROM _old_sync_items;
+                    """
+                )
+                conn.execute("DROP TABLE _old_sync_items;")
+            else:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL DEFAULT 0,
+                        local_path TEXT NOT NULL,
+                        filename TEXT NOT NULL,
+                        folder_path TEXT NOT NULL,
+                        content_hash TEXT NOT NULL,
+                        size_bytes INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        cloud_file_id TEXT,
+                        bytes_transferred INTEGER DEFAULT 0,
+                        error_message TEXT,
+                        retry_count INTEGER DEFAULT 0,
+                        last_sync_attempt TEXT,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE (user_id, local_path)
+                    );
+                    """
+                )
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS sync_settings (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                );
+                CREATE INDEX IF NOT EXISTS idx_sync_items_status ON sync_items(user_id, status);
                 """
             )
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS sync_items (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    local_path TEXT UNIQUE NOT NULL,
-                    filename TEXT NOT NULL,
-                    folder_path TEXT NOT NULL,
-                    content_hash TEXT NOT NULL,
-                    size_bytes INTEGER NOT NULL,
-                    status TEXT NOT NULL,
-                    cloud_file_id TEXT,
-                    bytes_transferred INTEGER DEFAULT 0,
-                    error_message TEXT,
-                    retry_count INTEGER DEFAULT 0,
-                    last_sync_attempt TEXT,
-                    updated_at TEXT NOT NULL
-                );
+                CREATE INDEX IF NOT EXISTS idx_sync_items_folder ON sync_items(user_id, folder_path);
                 """
             )
+
+            hist_cols = {r[1] for r in conn.execute("PRAGMA table_info(sync_history)").fetchall()}
+            if hist_cols and "user_id" not in hist_cols:
+                conn.execute("ALTER TABLE sync_history ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0;")
+            else:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL DEFAULT 0,
+                        source_path TEXT NOT NULL,
+                        cloud_file_id TEXT,
+                        status TEXT NOT NULL,
+                        bytes_transferred INTEGER DEFAULT 0,
+                        error_message TEXT,
+                        timestamp TEXT NOT NULL,
+                        action_taken TEXT NOT NULL
+                    );
+                    """
+                )
             conn.execute(
                 """
-                CREATE INDEX IF NOT EXISTS idx_sync_items_status ON sync_items(status);
-                """
-            )
-            conn.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_sync_items_folder ON sync_items(folder_path);
-                """
-            )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS sync_history (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    source_path TEXT NOT NULL,
-                    cloud_file_id TEXT,
-                    status TEXT NOT NULL,
-                    bytes_transferred INTEGER DEFAULT 0,
-                    error_message TEXT,
-                    timestamp TEXT NOT NULL,
-                    action_taken TEXT NOT NULL
-                );
-                """
-            )
-            conn.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_sync_history_time ON sync_history(timestamp);
+                CREATE INDEX IF NOT EXISTS idx_sync_history_time ON sync_history(user_id, timestamp);
                 """
             )
             conn.commit()
@@ -131,9 +201,10 @@ class SyncService:
     # Settings Management
     # ---------------------------------------------------------
 
-    def get_settings(self) -> SyncSettings:
+    def get_settings(self, user_id: Optional[int] = None) -> SyncSettings:
+        uid = self._uid(user_id)
         with self._lock, self._get_connection() as conn:
-            cursor = conn.execute("SELECT key, value FROM sync_settings")
+            cursor = conn.execute("SELECT key, value FROM sync_settings WHERE user_id = ?", (uid,))
             rows = dict(cursor.fetchall())
 
         try:
@@ -169,11 +240,12 @@ class SyncService:
             retry_limit=int(rows.get("retry_limit", "3")),
         )
 
-    def _save_setting(self, key: str, value: str):
+    def _save_setting(self, key: str, value: str, user_id: Optional[int] = None):
+        uid = self._uid(user_id)
         with self._lock, self._get_connection() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO sync_settings (key, value) VALUES (?, ?)",
-                (key, value),
+                "INSERT OR REPLACE INTO sync_settings (user_id, key, value) VALUES (?, ?, ?)",
+                (uid, key, value),
             )
             conn.commit()
 
@@ -183,25 +255,31 @@ class SyncService:
         excluded_extensions: Optional[List[str]] = None,
         max_file_size_bytes: Optional[int] = None,
         retry_limit: Optional[int] = None,
+        user_id: Optional[int] = None,
     ) -> SyncSettings:
         with self._lock:
-            current = self.get_settings()
             if excluded_folders is not None:
-                self._save_setting("excluded_folders", json.dumps(excluded_folders))
+                self._save_setting("excluded_folders", json.dumps(excluded_folders), user_id=user_id)
             if excluded_extensions is not None:
-                self._save_setting("excluded_extensions", json.dumps([ext.lower() for ext in excluded_extensions]))
+                self._save_setting("excluded_extensions", json.dumps([ext.lower() for ext in excluded_extensions]), user_id=user_id)
             if max_file_size_bytes is not None:
-                self._save_setting("max_file_size_bytes", str(max(1024, max_file_size_bytes)))
+                self._save_setting("max_file_size_bytes", str(max(1024, max_file_size_bytes)), user_id=user_id)
             if retry_limit is not None:
-                self._save_setting("retry_limit", str(max(1, retry_limit)))
+                self._save_setting("retry_limit", str(max(1, retry_limit)), user_id=user_id)
 
-            return self.get_settings()
+            return self.get_settings(user_id=user_id)
 
     # ---------------------------------------------------------
     # Connection Management
     # ---------------------------------------------------------
 
-    def connect_cloud(self, cloud_url: str, api_key: Optional[str] = None, workspace_id: Optional[str] = "default") -> Tuple[bool, str]:
+    def connect_cloud(
+        self,
+        cloud_url: str,
+        api_key: Optional[str] = None,
+        workspace_id: Optional[str] = "default",
+        user_id: Optional[int] = None,
+    ) -> Tuple[bool, str]:
         """Validates credentials against Cloudflare Worker and saves connection settings."""
         cloud_url = cloud_url.strip().rstrip("/")
         if not cloud_url.startswith(("http://", "https://")):
@@ -229,10 +307,10 @@ class SyncService:
             return False, f"Unable to reach cloud endpoint: {str(e)}"
 
         with self._lock:
-            self._save_setting("cloud_url", cloud_url)
-            self._save_setting("api_key", api_key)
-            self._save_setting("workspace_id", workspace_id)
-            self._save_setting("is_connected", "true")
+            self._save_setting("cloud_url", cloud_url, user_id=user_id)
+            self._save_setting("api_key", api_key, user_id=user_id)
+            self._save_setting("workspace_id", workspace_id, user_id=user_id)
+            self._save_setting("is_connected", "true", user_id=user_id)
 
             self._record_history(
                 source_path="[system]",
@@ -241,15 +319,16 @@ class SyncService:
                 bytes_transferred=0,
                 error_message=None,
                 action_taken=f"Connected to Cloudflare Worker at {cloud_url} (workspace: {workspace_id})",
+                user_id=user_id,
             )
 
         logger.info(f"Successfully connected to Cloudflare Worker at {cloud_url}")
         return True, "Connected successfully"
 
-    def disconnect_cloud(self) -> bool:
+    def disconnect_cloud(self, user_id: Optional[int] = None) -> bool:
         """Disconnects cloud synchronization cleanly. Does not delete any documents."""
         with self._lock:
-            self._save_setting("is_connected", "false")
+            self._save_setting("is_connected", "false", user_id=user_id)
             self._record_history(
                 source_path="[system]",
                 cloud_file_id=None,
@@ -257,13 +336,14 @@ class SyncService:
                 bytes_transferred=0,
                 error_message=None,
                 action_taken="Disconnected cloud synchronization",
+                user_id=user_id,
             )
         logger.info("Cloud synchronization disconnected")
         return True
 
-    def pause_sync(self) -> bool:
+    def pause_sync(self, user_id: Optional[int] = None) -> bool:
         with self._lock:
-            self._save_setting("is_paused", "true")
+            self._save_setting("is_paused", "true", user_id=user_id)
             self._record_history(
                 source_path="[system]",
                 cloud_file_id=None,
@@ -271,12 +351,13 @@ class SyncService:
                 bytes_transferred=0,
                 error_message=None,
                 action_taken="Paused synchronization",
+                user_id=user_id,
             )
         return True
 
-    def resume_sync(self) -> bool:
+    def resume_sync(self, user_id: Optional[int] = None) -> bool:
         with self._lock:
-            self._save_setting("is_paused", "false")
+            self._save_setting("is_paused", "false", user_id=user_id)
             self._record_history(
                 source_path="[system]",
                 cloud_file_id=None,
@@ -284,6 +365,7 @@ class SyncService:
                 bytes_transferred=0,
                 error_message=None,
                 action_taken="Resumed synchronization",
+                user_id=user_id,
             )
         return True
 
@@ -291,7 +373,7 @@ class SyncService:
     # Folder Selection
     # ---------------------------------------------------------
 
-    def add_sync_folder(self, folder_path: str) -> Tuple[bool, str]:
+    def add_sync_folder(self, folder_path: str, user_id: Optional[int] = None) -> Tuple[bool, str]:
         """Adds a local folder to the sync list after strict security checks."""
         # 1. Path safety check (blocks root / or C:\ and system dirs)
         is_safe, reason, resolved_path = validate_safe_folder_path(folder_path)
@@ -303,10 +385,10 @@ class SyncService:
             return False, f"Directory does not exist: {norm_path}"
 
         with self._lock:
-            cfg = self.get_settings()
+            cfg = self.get_settings(user_id=user_id)
             if norm_path not in cfg.sync_folders:
                 cfg.sync_folders.append(norm_path)
-                self._save_setting("sync_folders", json.dumps(cfg.sync_folders))
+                self._save_setting("sync_folders", json.dumps(cfg.sync_folders), user_id=user_id)
                 self._record_history(
                     source_path=norm_path,
                     cloud_file_id=None,
@@ -314,23 +396,25 @@ class SyncService:
                     bytes_transferred=0,
                     error_message=None,
                     action_taken=f"Added folder to sync list: {norm_path}",
+                    user_id=user_id,
                 )
 
         return True, "Folder added to synchronization list"
 
-    def remove_sync_folder(self, folder_path: str) -> Tuple[bool, str]:
+    def remove_sync_folder(self, folder_path: str, user_id: Optional[int] = None) -> Tuple[bool, str]:
         """Removes a local folder from sync list without modifying files."""
+        uid = self._uid(user_id)
         norm_path = os.path.abspath(os.path.normpath(folder_path))
         with self._lock:
-            cfg = self.get_settings()
+            cfg = self.get_settings(user_id=user_id)
             if norm_path in cfg.sync_folders:
                 cfg.sync_folders.remove(norm_path)
-                self._save_setting("sync_folders", json.dumps(cfg.sync_folders))
+                self._save_setting("sync_folders", json.dumps(cfg.sync_folders), user_id=user_id)
 
                 with self._get_connection() as conn:
                     conn.execute(
-                        "UPDATE sync_items SET status = ? WHERE folder_path = ?",
-                        (SyncStatus.NOT_SELECTED.value, norm_path),
+                        "UPDATE sync_items SET status = ? WHERE user_id = ? AND folder_path = ?",
+                        (SyncStatus.NOT_SELECTED.value, uid, norm_path),
                     )
                     conn.commit()
 
@@ -341,6 +425,7 @@ class SyncService:
                     bytes_transferred=0,
                     error_message=None,
                     action_taken=f"Removed folder from sync list: {norm_path} (local files untouched)",
+                    user_id=user_id,
                 )
 
         return True, "Folder removed from synchronization list"
@@ -349,9 +434,9 @@ class SyncService:
     # Core Synchronization Engine
     # ---------------------------------------------------------
 
-    def discover_eligible_files(self) -> List[Dict[str, Any]]:
+    def discover_eligible_files(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         """Scans enabled sync folders and identifies files eligible for sync."""
-        cfg = self.get_settings()
+        cfg = self.get_settings(user_id=user_id)
         if not cfg.sync_folders:
             return []
 
@@ -392,7 +477,7 @@ class SyncService:
 
         return eligible
 
-    def run_sync_cycle(self) -> Dict[str, Any]:
+    def run_sync_cycle(self, user_id: Optional[int] = None) -> Dict[str, Any]:
         """
         Executes one full sync cycle:
         1. Discover eligible files.
@@ -400,13 +485,14 @@ class SyncService:
         3. Upload pending/updated files to Cloudflare Worker.
         4. Record status, metrics, and history.
         """
-        cfg = self.get_settings()
+        uid = self._uid(user_id)
+        cfg = self.get_settings(user_id=user_id)
         if not cfg.is_connected:
             return {"status": "skipped", "reason": "Cloud not connected"}
         if cfg.is_paused:
             return {"status": "paused", "reason": "Sync is paused"}
 
-        eligible_files = self.discover_eligible_files()
+        eligible_files = self.discover_eligible_files(user_id=user_id)
         uploaded_count = 0
         skipped_count = 0
         failed_count = 0
@@ -426,8 +512,8 @@ class SyncService:
                     continue
 
                 cur = conn.execute(
-                    "SELECT content_hash, status, retry_count FROM sync_items WHERE local_path = ?",
-                    (path,),
+                    "SELECT content_hash, status, retry_count FROM sync_items WHERE user_id = ? AND local_path = ?",
+                    (uid, path),
                 )
                 existing = cur.fetchone()
 
@@ -436,11 +522,11 @@ class SyncService:
                     conn.execute(
                         """
                         INSERT INTO sync_items (
-                            local_path, filename, folder_path, content_hash, size_bytes,
+                            user_id, local_path, filename, folder_path, content_hash, size_bytes,
                             status, bytes_transferred, retry_count, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
                         """,
-                        (path, item["filename"], item["folder_path"], content_hash, item["size_bytes"],
+                        (uid, path, item["filename"], item["folder_path"], content_hash, item["size_bytes"],
                          SyncStatus.PENDING.value, now_iso),
                     )
                 else:
@@ -451,9 +537,9 @@ class SyncService:
                             UPDATE sync_items SET
                                 content_hash = ?, size_bytes = ?, status = ?,
                                 retry_count = 0, error_message = NULL, updated_at = ?
-                            WHERE local_path = ?
+                            WHERE user_id = ? AND local_path = ?
                             """,
-                            (content_hash, item["size_bytes"], SyncStatus.PENDING.value, now_iso, path),
+                            (content_hash, item["size_bytes"], SyncStatus.PENDING.value, now_iso, uid, path),
                         )
                     # If same content_hash and already SYNCED, leave as is
             conn.commit()
@@ -464,10 +550,10 @@ class SyncService:
                 """
                 SELECT id, local_path, filename, folder_path, content_hash, size_bytes, retry_count
                 FROM sync_items
-                WHERE status = ? AND retry_count < ?
+                WHERE user_id = ? AND status = ? AND retry_count < ?
                 LIMIT 50
                 """,
-                (SyncStatus.PENDING.value, cfg.retry_limit),
+                (uid, SyncStatus.PENDING.value, cfg.retry_limit),
             )
             pending_items = cur.fetchall()
 
@@ -544,6 +630,7 @@ class SyncService:
                         bytes_transferred=size_bytes,
                         error_message=None,
                         action_taken=f"Uploaded to Cloudflare (ID: {cloud_file_id})",
+                        user_id=user_id,
                     )
                     uploaded_count += 1
                     total_bytes += size_bytes
@@ -569,6 +656,7 @@ class SyncService:
                         bytes_transferred=0,
                         error_message="Remote conflict",
                         action_taken="Flagged conflict (local file kept untouched)",
+                        user_id=user_id,
                     )
                     conflict_count += 1
 
@@ -596,6 +684,7 @@ class SyncService:
                         bytes_transferred=0,
                         error_message=err_msg,
                         action_taken=f"Upload attempt {new_retry} failed",
+                        user_id=user_id,
                     )
                     failed_count += 1
 
@@ -623,6 +712,7 @@ class SyncService:
                     bytes_transferred=0,
                     error_message=err_msg,
                     action_taken=f"Upload error: {str(e)[:100]}",
+                    user_id=user_id,
                 )
                 failed_count += 1
 
@@ -634,16 +724,17 @@ class SyncService:
             "bytes": total_bytes,
         }
 
-    def retry_failed(self) -> int:
+    def retry_failed(self, user_id: Optional[int] = None) -> int:
         """Resets failed and conflict items to PENDING with retry_count=0."""
+        uid = self._uid(user_id)
         with self._lock, self._get_connection() as conn:
             cursor = conn.execute(
                 """
                 UPDATE sync_items SET
                     status = ?, retry_count = 0, error_message = NULL, updated_at = ?
-                WHERE status IN (?, ?)
+                WHERE user_id = ? AND status IN (?, ?)
                 """,
-                (SyncStatus.PENDING.value, _utc_now().isoformat(), SyncStatus.FAILED.value, SyncStatus.CONFLICT.value),
+                (SyncStatus.PENDING.value, _utc_now().isoformat(), uid, SyncStatus.FAILED.value, SyncStatus.CONFLICT.value),
             )
             count = cursor.rowcount
             conn.commit()
@@ -656,23 +747,25 @@ class SyncService:
                     bytes_transferred=0,
                     error_message=None,
                     action_taken=f"Reset {count} failed items for retry",
+                    user_id=user_id,
                 )
 
         return count
 
-    def remove_cloud_copy(self, local_path: str) -> Tuple[bool, str]:
+    def remove_cloud_copy(self, local_path: str, user_id: Optional[int] = None) -> Tuple[bool, str]:
         """
         Deletes the corresponding file from Cloudflare R2 / D1.
         Crucial: Local original file remains untouched!
         """
-        cfg = self.get_settings()
+        uid = self._uid(user_id)
+        cfg = self.get_settings(user_id=user_id)
         if not cfg.is_connected:
             return False, "Cloud not connected"
 
         with self._lock, self._get_connection() as conn:
             cur = conn.execute(
-                "SELECT id, cloud_file_id FROM sync_items WHERE local_path = ?",
-                (local_path,),
+                "SELECT id, cloud_file_id FROM sync_items WHERE user_id = ? AND local_path = ?",
+                (uid, local_path),
             )
             row = cur.fetchone()
 
@@ -711,6 +804,7 @@ class SyncService:
                 bytes_transferred=0,
                 error_message=None,
                 action_taken="Removed cloud copy (local file kept untouched)",
+                user_id=user_id,
             )
 
         return True, "Cloud copy removed successfully"
@@ -719,8 +813,9 @@ class SyncService:
     # Diagnostics & History
     # ---------------------------------------------------------
 
-    def get_stats(self) -> SyncStats:
-        cfg = self.get_settings()
+    def get_stats(self, user_id: Optional[int] = None) -> SyncStats:
+        uid = self._uid(user_id)
+        cfg = self.get_settings(user_id=user_id)
         with self._lock, self._get_connection() as conn:
             cur = conn.execute(
                 """
@@ -733,7 +828,9 @@ class SyncService:
                     SUM(CASE WHEN status = 'conflict' THEN 1 ELSE 0 END) as conflict,
                     SUM(CASE WHEN status = 'synced' THEN bytes_transferred ELSE 0 END) as total_bytes
                 FROM sync_items
-                """
+                WHERE user_id = ?
+                """,
+                (uid,),
             )
             row = cur.fetchone()
 
@@ -759,7 +856,8 @@ class SyncService:
             workspace_id=cfg.workspace_id if cfg.is_connected else None,
         )
 
-    def get_items(self, limit: int = 100, status: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_items(self, limit: int = 100, status: Optional[str] = None, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        uid = self._uid(user_id)
         with self._lock, self._get_connection() as conn:
             if status:
                 cur = conn.execute(
@@ -768,11 +866,11 @@ class SyncService:
                            status, cloud_file_id, bytes_transferred, error_message, retry_count,
                            last_sync_attempt, updated_at
                     FROM sync_items
-                    WHERE status = ?
+                    WHERE user_id = ? AND status = ?
                     ORDER BY updated_at DESC
                     LIMIT ?
                     """,
-                    (status, limit),
+                    (uid, status, limit),
                 )
             else:
                 cur = conn.execute(
@@ -781,25 +879,28 @@ class SyncService:
                            status, cloud_file_id, bytes_transferred, error_message, retry_count,
                            last_sync_attempt, updated_at
                     FROM sync_items
+                    WHERE user_id = ?
                     ORDER BY updated_at DESC
                     LIMIT ?
                     """,
-                    (limit,),
+                    (uid, limit),
                 )
             rows = [dict(r) for r in cur.fetchall()]
         return rows
 
-    def get_history(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def get_history(self, limit: int = 50, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        uid = self._uid(user_id)
         with self._lock, self._get_connection() as conn:
             cur = conn.execute(
                 """
                 SELECT id, source_path, cloud_file_id, status, bytes_transferred,
                        error_message, timestamp, action_taken
                 FROM sync_history
+                WHERE user_id = ?
                 ORDER BY timestamp DESC
                 LIMIT ?
                 """,
-                (limit,),
+                (uid, limit),
             )
             rows = [dict(r) for r in cur.fetchall()]
         return rows
@@ -812,16 +913,19 @@ class SyncService:
         bytes_transferred: int,
         error_message: Optional[str],
         action_taken: str,
+        user_id: Optional[int] = None,
     ):
+        uid = self._uid(user_id)
         with self._get_connection() as conn:
             conn.execute(
                 """
                 INSERT INTO sync_history (
-                    source_path, cloud_file_id, status, bytes_transferred,
+                    user_id, source_path, cloud_file_id, status, bytes_transferred,
                     error_message, timestamp, action_taken
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    uid,
                     source_path,
                     cloud_file_id,
                     status,

@@ -1,15 +1,15 @@
 import difflib
 import re
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from app.core.metadata_store import metadata_store
 from app.services.document_service import document_service
 
 
 class ComparisonService:
-    def compare_documents(self, file_id_a: int, file_id_b: int) -> Dict[str, Any]:
+    def compare_documents(self, file_id_a: int, file_id_b: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Compares two documents side-by-side, analyzing text diffs, clause changes, and similarities."""
-        doc_a_info = metadata_store.get_document_by_id(file_id_a)
-        doc_b_info = metadata_store.get_document_by_id(file_id_b)
+        doc_a_info = metadata_store.get_document_by_id(file_id_a, user_id=user_id)
+        doc_b_info = metadata_store.get_document_by_id(file_id_b, user_id=user_id)
 
         if not doc_a_info or not doc_b_info:
             raise FileNotFoundError("One or both documents could not be found for comparison.")
@@ -18,8 +18,8 @@ class ComparisonService:
         doc_b = doc_b_info["document"]
 
         # Fetch preview/content
-        prev_a = document_service.get_document_preview(file_id_a)
-        prev_b = document_service.get_document_preview(file_id_b)
+        prev_a = document_service.get_document_preview(file_id_a, user_id=user_id)
+        prev_b = document_service.get_document_preview(file_id_b, user_id=user_id)
 
         text_a = (prev_a["content_text"] if prev_a else doc_a.get("content_preview") or "").splitlines()
         text_b = (prev_b["content_text"] if prev_b else doc_b.get("content_preview") or "").splitlines()

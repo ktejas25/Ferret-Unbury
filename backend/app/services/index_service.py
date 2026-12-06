@@ -21,7 +21,7 @@ class IndexService:
     index statistics aggregation, and rebuild recovery workflows.
     """
 
-    def add_folder(self, raw_path: str) -> Tuple[bool, str, Optional[FolderItem]]:
+    def add_folder(self, raw_path: str, user_id: Optional[int] = None) -> Tuple[bool, str, Optional[FolderItem]]:
         is_safe, error_msg, path_obj = validate_safe_folder_path(raw_path)
         if not is_safe or path_obj is None:
             return False, error_msg, None
@@ -29,13 +29,13 @@ class IndexService:
         normalized_path = str(path_obj)
         path_hash = compute_path_hash(normalized_path)
 
-        # Check existing folder
-        existing = metadata_store.get_folder_by_path_hash(path_hash)
+        # Check existing folder for this user
+        existing = metadata_store.get_folder_by_path_hash(path_hash, user_id=user_id)
         if existing and existing.get("is_active"):
             return False, f"Folder '{normalized_path}' is already monitored", None
 
         # Add or reactivate in database
-        folder_record = metadata_store.add_folder(normalized_path, path_hash)
+        folder_record = metadata_store.add_folder(normalized_path, path_hash, user_id=user_id)
         folder_id = folder_record["id"]
 
         # Schedule watchdog monitoring
@@ -63,8 +63,8 @@ class IndexService:
         )
         return True, "Folder added and scan initiated successfully", folder_item
 
-    def remove_folder(self, folder_id: int) -> Tuple[bool, str]:
-        folder = metadata_store.get_folder_by_id(folder_id)
+    def remove_folder(self, folder_id: int, user_id: Optional[int] = None) -> Tuple[bool, str]:
+        folder = metadata_store.get_folder_by_id(folder_id, user_id=user_id)
         if not folder:
             return False, f"Folder with ID {folder_id} does not exist"
 
@@ -86,14 +86,14 @@ class IndexService:
         vector_index_manager.save_index()
 
         # 5. Permanently remove folder record
-        metadata_store.delete_folder_record(folder_id)
+        metadata_store.delete_folder_record(folder_id, user_id=user_id)
 
-        metadata_store.log_operation("folder_remove", folder_id, "completed", {"folder_id": folder_id})
+        metadata_store.log_operation("folder_remove", folder_id, "completed", {"folder_id": folder_id}, user_id=user_id)
         logger.info(f"Folder {folder_id} and associated metadata removed successfully.")
         return True, "Folder removed and vector index cleaned up safely"
 
-    def list_folders(self) -> List[FolderItem]:
-        records = metadata_store.list_folders()
+    def list_folders(self, user_id: Optional[int] = None) -> List[FolderItem]:
+        records = metadata_store.list_folders(user_id=user_id)
         result = []
         for r in records:
             result.append(
@@ -111,9 +111,13 @@ class IndexService:
             )
         return result
 
-    def get_status(self) -> IndexStatusResponse:
-        db_stats = metadata_store.get_index_stats()
-        active_vecs, del_vecs = vector_index_manager.get_counts()
+    def get_status(self, user_id: Optional[int] = None) -> IndexStatusResponse:
+        db_stats = metadata_store.get_index_stats(user_id=user_id)
+        if user_id is not None:
+            active_vecs = db_stats.get("files_with_vectors", 0)
+            del_vecs = 0
+        else:
+            active_vecs, del_vecs = vector_index_manager.get_counts()
         idx_size = vector_index_manager.get_index_size_bytes()
 
         return IndexStatusResponse(
@@ -136,33 +140,38 @@ class IndexService:
             last_scanned_at=None
         )
 
-    def rebuild_index(self) -> Tuple[bool, str]:
-        """Performs controlled full index rebuild."""
-        logger.info("Initiating full index rebuild...")
+    def rebuild_index(self, user_id: Optional[int] = None) -> Tuple[bool, str]:
+        """Performs controlled index rebuild scoped to user_id when provided."""
+        logger.info("Initiating index rebuild (user_id=%s)...", user_id)
         try:
             # 1. Pause worker
             indexing_worker.pause()
 
             # 2. Reset database records to pending
-            metadata_store.reset_all_for_rebuild()
+            affected_vids = metadata_store.reset_all_for_rebuild(user_id=user_id)
 
-            # 3. Clear vector index
-            vector_index_manager.clear()
+            # 3. Clear vector index (only user's vectors when scoped)
+            if user_id is not None:
+                for vid in affected_vids:
+                    vector_index_manager.mark_deleted(vid)
+                vector_index_manager.save_index()
+            else:
+                vector_index_manager.clear()
 
-            # 4. Trigger rescan on all active monitored folders
-            active_folders = [f for f in metadata_store.list_folders() if f.get("is_active")]
+            # 4. Trigger rescan on active monitored folders
+            active_folders = [f for f in metadata_store.list_folders(user_id=user_id) if f.get("is_active")]
             for f in active_folders:
                 folder_scanner.scan_folder(f["id"], f["path"])
 
             # 5. Resume worker
             indexing_worker.resume()
 
-            metadata_store.log_operation("index_rebuild", None, "completed", {})
+            metadata_store.log_operation("index_rebuild", None, "completed", {}, user_id=user_id)
             return True, "Index reset and rebuild started successfully"
         except Exception as e:
             logger.error(f"Error during index rebuild: {e}")
             indexing_worker.resume()
-            metadata_store.log_operation("index_rebuild", None, "failed", {"error": str(e)})
+            metadata_store.log_operation("index_rebuild", None, "failed", {"error": str(e)}, user_id=user_id)
             return False, f"Rebuild failed: {e}"
 
     def pause_worker(self) -> Tuple[bool, str]:

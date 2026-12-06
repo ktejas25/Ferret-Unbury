@@ -24,6 +24,7 @@ class DocumentService:
         tag_id: Optional[int] = None,
         collection_id: Optional[int] = None,
         search: Optional[str] = None,
+        user_id: Optional[int] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         return metadata_store.list_documents(
             page=page,
@@ -38,31 +39,32 @@ class DocumentService:
             tag_id=tag_id,
             collection_id=collection_id,
             search=search,
+            user_id=user_id,
         )
 
-    def get_document_details(self, file_id: int) -> Optional[Dict[str, Any]]:
-        return metadata_store.get_document_by_id(file_id)
+    def get_document_details(self, file_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        return metadata_store.get_document_by_id(file_id, user_id=user_id)
 
-    def toggle_favorite(self, file_id: int, is_favorite: bool) -> bool:
-        return metadata_store.toggle_favorite(file_id, is_favorite)
+    def toggle_favorite(self, file_id: int, is_favorite: bool, user_id: Optional[int] = None) -> bool:
+        return metadata_store.toggle_favorite(file_id, is_favorite, user_id=user_id)
 
-    def classify_document(self, file_id: int, category: str) -> None:
-        classifier_service.manual_override(file_id, category)
+    def classify_document(self, file_id: int, category: str, user_id: Optional[int] = None) -> bool:
+        return classifier_service.manual_override(file_id, category, user_id=user_id)
 
-    def assign_tags(self, file_id: int, tag_ids: List[int]) -> None:
-        metadata_store.assign_tags_to_file(file_id, tag_ids)
+    def assign_tags(self, file_id: int, tag_ids: List[int], user_id: Optional[int] = None) -> bool:
+        return metadata_store.assign_tags_to_file(file_id, tag_ids, user_id=user_id)
 
-    def list_tags(self) -> List[Dict[str, Any]]:
-        return metadata_store.list_tags()
+    def list_tags(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        return metadata_store.list_tags(user_id=user_id)
 
-    def create_tag(self, name: str, color: str = "#8b5cf6") -> Dict[str, Any]:
-        return metadata_store.create_tag(name, color)
+    def create_tag(self, name: str, color: str = "#8b5cf6", user_id: Optional[int] = None) -> Dict[str, Any]:
+        return metadata_store.create_tag(name, color, user_id=user_id)
 
-    def delete_tag(self, tag_id: int) -> bool:
-        return metadata_store.delete_tag(tag_id)
+    def delete_tag(self, tag_id: int, user_id: Optional[int] = None) -> bool:
+        return metadata_store.delete_tag(tag_id, user_id=user_id)
 
-    def list_collections(self) -> List[Dict[str, Any]]:
-        return metadata_store.list_collections()
+    def list_collections(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        return metadata_store.list_collections(user_id=user_id)
 
     def create_collection(
         self,
@@ -70,9 +72,10 @@ class DocumentService:
         description: Optional[str] = None,
         is_smart: bool = False,
         rules_json: Optional[Dict[str, Any]] = None,
-        color: str = "#6366f1"
+        color: str = "#6366f1",
+        user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
-        return metadata_store.create_collection(name, description, is_smart, rules_json, color)
+        return metadata_store.create_collection(name, description, is_smart, rules_json, color, user_id=user_id)
 
     def update_collection(
         self,
@@ -81,30 +84,32 @@ class DocumentService:
         description: Optional[str] = None,
         is_smart: Optional[bool] = None,
         rules_json: Optional[Dict[str, Any]] = None,
-        color: Optional[str] = None
+        color: Optional[str] = None,
+        user_id: Optional[int] = None,
     ) -> Optional[Dict[str, Any]]:
-        return metadata_store.update_collection(collection_id, name, description, is_smart, rules_json, color)
+        return metadata_store.update_collection(collection_id, name, description, is_smart, rules_json, color, user_id=user_id)
 
-    def delete_collection(self, collection_id: int) -> bool:
-        return metadata_store.delete_collection(collection_id)
+    def delete_collection(self, collection_id: int, user_id: Optional[int] = None) -> bool:
+        return metadata_store.delete_collection(collection_id, user_id=user_id)
 
-    def add_files_to_collection(self, collection_id: int, file_ids: List[int]) -> int:
-        return metadata_store.add_files_to_collection(collection_id, file_ids)
+    def add_files_to_collection(self, collection_id: int, file_ids: List[int], user_id: Optional[int] = None) -> int:
+        return metadata_store.add_files_to_collection(collection_id, file_ids, user_id=user_id)
 
-    def remove_files_from_collection(self, collection_id: int, file_ids: List[int]) -> int:
-        return metadata_store.remove_files_from_collection(collection_id, file_ids)
+    def remove_files_from_collection(self, collection_id: int, file_ids: List[int], user_id: Optional[int] = None) -> int:
+        return metadata_store.remove_files_from_collection(collection_id, file_ids, user_id=user_id)
 
-    def get_document_preview(self, file_id: int) -> Optional[Dict[str, Any]]:
-        doc_info = metadata_store.get_document_by_id(file_id)
+    def get_document_preview(self, file_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        doc_info = metadata_store.get_document_by_id(file_id, user_id=user_id)
         if not doc_info:
             return None
 
         doc = doc_info["document"]
         full_path = doc["full_path"]
 
-        # Security check: verify path is inside monitored folders
-        folders = [f["path"] for f in metadata_store.list_folders() if f.get("is_active")]
-        if not validate_path_within_roots(full_path, folders):
+        # Security check: verify path is inside user's monitored folders
+        folders = [f["path"] for f in metadata_store.list_folders(user_id=user_id) if f.get("is_active")]
+        ok, _, _ = validate_path_within_roots(full_path, folders)
+        if not ok:
             raise PermissionError("Access denied: File does not reside in an actively monitored directory")
 
         if not os.path.exists(full_path):

@@ -400,7 +400,7 @@ def test_google_oauth_callback_drive_upload_quota_and_disconnect(monkeypatch):
 
         # Register monitored folder & two files (small <=5MB and large >5MB)
         p_hash = compute_path_hash(temp_dir)
-        folder_rec = metadata_store.add_folder(temp_dir, p_hash)
+        folder_rec = metadata_store.add_folder(temp_dir, p_hash, user_id=user_id)
         folder_id_db = folder_rec["id"]
 
         small_file = Path(temp_dir) / "notes.txt"

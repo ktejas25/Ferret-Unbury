@@ -72,7 +72,7 @@ class FileChangeHandler(FileSystemEventHandler):
         if event.is_directory or self._is_ignored(src):
             return
         logger.info(f"File deleted event: {src}")
-        file_lifecycle.handle_file_deleted(src)
+        file_lifecycle.handle_file_deleted(src, folder_id=self.folder_id)
 
     def on_moved(self, event: FileSystemEvent) -> None:
         if event.is_directory:
@@ -88,7 +88,7 @@ class WatcherManager:
     def __init__(self):
         self._observer: Optional[Any] = None
         self._watches: Dict[int, Any] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def start(self) -> None:
         with self._lock:

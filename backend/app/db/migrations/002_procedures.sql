@@ -13,28 +13,49 @@ CREATE PROCEDURE sp_upsert_file(
     IN p_modified_at DATETIME
 )
 BEGIN
-    INSERT INTO files
-    (folder_id, path_hash, full_path, filename, extension,
-     size_bytes, modified_at, extraction_status, is_deleted)
-    VALUES
-    (p_folder_id, p_path_hash, p_full_path, p_filename, p_extension,
-     p_size_bytes, p_modified_at, 'pending', 0)
-    ON DUPLICATE KEY UPDATE
-        extraction_status = IF(
-            size_bytes <> p_size_bytes OR modified_at <> p_modified_at
-            OR is_deleted = 1, 'pending', extraction_status
-        ),
-        folder_id = p_folder_id,
-        full_path = p_full_path,
-        filename = p_filename,
-        extension = p_extension,
-        size_bytes = p_size_bytes,
-        modified_at = p_modified_at,
-        is_deleted = 0,
-        deleted_at = NULL;
+    DECLARE v_user_id BIGINT UNSIGNED DEFAULT NULL;
+    DECLARE v_existing_id BIGINT UNSIGNED DEFAULT NULL;
+
+    SELECT user_id INTO v_user_id
+    FROM indexed_folders
+    WHERE id = p_folder_id
+    LIMIT 1;
+
+    SELECT id INTO v_existing_id
+    FROM files
+    WHERE path_hash = p_path_hash
+      AND (user_id <=> v_user_id)
+    LIMIT 1;
+
+    IF v_existing_id IS NOT NULL THEN
+        UPDATE files
+        SET extraction_status = IF(
+                size_bytes <> p_size_bytes OR modified_at <> p_modified_at
+                OR is_deleted = 1, 'pending', extraction_status
+            ),
+            folder_id = p_folder_id,
+            full_path = p_full_path,
+            filename = p_filename,
+            extension = p_extension,
+            size_bytes = p_size_bytes,
+            modified_at = p_modified_at,
+            is_deleted = 0,
+            deleted_at = NULL
+        WHERE id = v_existing_id;
+    ELSE
+        INSERT INTO files
+        (user_id, folder_id, path_hash, full_path, filename, extension,
+         size_bytes, modified_at, extraction_status, is_deleted)
+        VALUES
+        (v_user_id, p_folder_id, p_path_hash, p_full_path, p_filename, p_extension,
+         p_size_bytes, p_modified_at, 'pending', 0);
+    END IF;
 
     SELECT id, extraction_status, vector_id
-    FROM files WHERE path_hash = p_path_hash;
+    FROM files
+    WHERE path_hash = p_path_hash
+      AND (user_id <=> v_user_id)
+    LIMIT 1;
 END//
 DELIMITER ;
 
@@ -242,8 +263,13 @@ CREATE PROCEDURE sp_log_operation(
     IN p_details_json JSON
 )
 BEGIN
-    INSERT INTO operation_logs (operation, folder_id, status, details_json, created_at)
-    VALUES (p_operation, p_folder_id, p_status, p_details_json, CURRENT_TIMESTAMP);
+    DECLARE v_user_id BIGINT UNSIGNED DEFAULT NULL;
+    IF p_folder_id IS NOT NULL THEN
+        SELECT user_id INTO v_user_id FROM indexed_folders WHERE id = p_folder_id LIMIT 1;
+    END IF;
+
+    INSERT INTO operation_logs (user_id, operation, folder_id, status, details_json, created_at)
+    VALUES (v_user_id, p_operation, p_folder_id, p_status, p_details_json, CURRENT_TIMESTAMP);
 
     SELECT LAST_INSERT_ID() AS operation_id;
 END//

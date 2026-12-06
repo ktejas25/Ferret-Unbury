@@ -1,7 +1,7 @@
 import json
 import logging
 from datetime import datetime
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Set
 import pymysql
 
 from app.db.connection import get_raw_connection
@@ -107,17 +107,73 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def soft_delete_file(self, path_hash: str) -> Optional[Dict[str, Any]]:
-        """Invokes sp_soft_delete_file. Returns dict with {file_id, vector_id}."""
+    def soft_delete_file(
+        self,
+        path_hash: str,
+        user_id: Optional[int] = None,
+        folder_id: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Soft-deletes a file scoped by folder/user when provided, or via sp_soft_delete_file."""
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
+                if folder_id is not None:
+                    cur.execute(
+                        """
+                        UPDATE files
+                        SET is_deleted = 1, deleted_at = CURRENT_TIMESTAMP
+                        WHERE path_hash = %s AND folder_id = %s AND is_deleted = 0;
+                        """,
+                        (path_hash, folder_id),
+                    )
+                    cur.execute(
+                        "SELECT id AS file_id, vector_id FROM files WHERE path_hash = %s AND folder_id = %s LIMIT 1;",
+                        (path_hash, folder_id),
+                    )
+                    return cur.fetchone()
+                if user_id is not None:
+                    cur.execute(
+                        """
+                        UPDATE files
+                        SET is_deleted = 1, deleted_at = CURRENT_TIMESTAMP
+                        WHERE path_hash = %s AND user_id = %s AND is_deleted = 0;
+                        """,
+                        (path_hash, user_id),
+                    )
+                    cur.execute(
+                        "SELECT id AS file_id, vector_id FROM files WHERE path_hash = %s AND user_id = %s LIMIT 1;",
+                        (path_hash, user_id),
+                    )
+                    return cur.fetchone()
                 cur.callproc("sp_soft_delete_file", (path_hash,))
                 row = cur.fetchone()
                 return row
         except Exception as e:
             logger.error(f"Error in soft_delete_file for path_hash {path_hash}: {e}")
             return None
+        finally:
+            conn.close()
+
+    def get_user_vector_ids(self, user_id: int) -> Set[int]:
+        """Returns all active vector_ids owned by a specific user."""
+        conn = get_raw_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT vector_id
+                    FROM files
+                    WHERE user_id = %s
+                      AND is_deleted = 0
+                      AND extraction_status = 'done'
+                      AND vector_id IS NOT NULL;
+                    """,
+                    (user_id,),
+                )
+                return {int(r["vector_id"]) for r in (cur.fetchall() or []) if r.get("vector_id") is not None}
+        except Exception as e:
+            logger.error(f"Error in get_user_vector_ids for user_id {user_id}: {e}")
+            return set()
         finally:
             conn.close()
 
@@ -132,13 +188,26 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def get_files_by_vector_ids(self, vector_ids: List[int]) -> List[Dict[str, Any]]:
-        """Invokes sp_get_files_by_vector_ids with JSON array."""
+    def get_files_by_vector_ids(self, vector_ids: List[int], user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Retrieves active indexed files matching vector_ids, scoped to user_id when provided."""
         if not vector_ids:
             return []
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
+                if user_id is not None:
+                    placeholders = ",".join(["%s"] * len(vector_ids))
+                    sql = f"""
+                    SELECT f.id, f.folder_id, f.full_path, f.filename, f.extension,
+                           f.size_bytes, f.modified_at, f.content_preview, f.vector_id
+                    FROM files AS f
+                    WHERE f.vector_id IN ({placeholders})
+                      AND f.user_id = %s
+                      AND f.extraction_status = 'done'
+                      AND f.is_deleted = 0;
+                    """
+                    cur.execute(sql, tuple(vector_ids) + (user_id,))
+                    return list(cur.fetchall() or [])
                 cur.callproc("sp_get_files_by_vector_ids", (json.dumps(vector_ids),))
                 rows = cur.fetchall()
                 return list(rows) if rows else []
@@ -148,7 +217,7 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def search_fallback_filename(self, query: str, limit: int = 20) -> List[Dict[str, Any]]:
+    def search_fallback_filename(self, query: str, limit: int = 20, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Searches files by filename matching. Supports full query substring,
         exact filename matching, and individual keyword tokens.
@@ -157,29 +226,58 @@ class MetadataStore:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                # 1. Try full query via stored procedure
-                cur.callproc("sp_search_fallback_filename", (safe_query, limit))
+                # 1. Try full query
+                if user_id is not None:
+                    cur.execute(
+                        """
+                        SELECT id, full_path, filename, extension, size_bytes,
+                               modified_at, content_preview
+                        FROM files
+                        WHERE is_deleted = 0
+                          AND extraction_status <> 'failed'
+                          AND user_id = %s
+                          AND filename LIKE %s
+                        ORDER BY modified_at DESC
+                        LIMIT %s;
+                        """,
+                        (user_id, f"%{safe_query}%", limit),
+                    )
+                else:
+                    cur.callproc("sp_search_fallback_filename", (safe_query, limit))
                 rows = list(cur.fetchall() or [])
                 seen_ids = {r["id"] for r in rows}
 
-                # 2. Also search for significant keyword tokens (e.g. 'aadhar' in 'aadhar image from june')
+                # 2. Also search for significant keyword tokens
                 tokens = [t.strip() for t in query.replace("_", " ").replace("-", " ").split() if len(t.strip()) >= 2]
                 for tok in tokens[:5]:
                     if len(rows) >= limit:
                         break
                     safe_tok = tok.replace("%", "\\%").replace("_", "\\_")
-                    sql = """
-                    SELECT id, full_path, filename, extension, size_bytes,
-                           modified_at, content_preview
-                    FROM files
-                    WHERE is_deleted = 0
-                      AND extraction_status <> 'failed'
-                      AND filename LIKE %s
-                    ORDER BY modified_at DESC
-                    LIMIT %s;
-                    """
-                    pattern = f"%{safe_tok}%"
-                    cur.execute(sql, (pattern, limit - len(rows)))
+                    if user_id is not None:
+                        sql = """
+                        SELECT id, full_path, filename, extension, size_bytes,
+                               modified_at, content_preview
+                        FROM files
+                        WHERE is_deleted = 0
+                          AND extraction_status <> 'failed'
+                          AND user_id = %s
+                          AND filename LIKE %s
+                        ORDER BY modified_at DESC
+                        LIMIT %s;
+                        """
+                        cur.execute(sql, (user_id, f"%{safe_tok}%", limit - len(rows)))
+                    else:
+                        sql = """
+                        SELECT id, full_path, filename, extension, size_bytes,
+                               modified_at, content_preview
+                        FROM files
+                        WHERE is_deleted = 0
+                          AND extraction_status <> 'failed'
+                          AND filename LIKE %s
+                        ORDER BY modified_at DESC
+                        LIMIT %s;
+                        """
+                        cur.execute(sql, (f"%{safe_tok}%", limit - len(rows)))
                     for mr in cur.fetchall() or []:
                         if mr["id"] not in seen_ids:
                             seen_ids.add(mr["id"])
@@ -192,12 +290,31 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def get_index_stats(self) -> Dict[str, Any]:
-        """Invokes sp_get_index_stats."""
+    def get_index_stats(self, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """Returns index stats globally or scoped to user_id."""
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.callproc("sp_get_index_stats")
+                if user_id is not None:
+                    cur.execute(
+                        """
+                        SELECT
+                            COUNT(*) AS total_files,
+                            COALESCE(SUM(is_deleted = 0), 0) AS active_files,
+                            COALESCE(SUM(is_deleted = 0 AND extraction_status = 'done'), 0) AS indexed_files,
+                            COALESCE(SUM(is_deleted = 0 AND extraction_status = 'pending'), 0) AS pending_files,
+                            COALESCE(SUM(is_deleted = 0 AND extraction_status = 'processing'), 0) AS processing_files,
+                            COALESCE(SUM(is_deleted = 0 AND extraction_status = 'failed'), 0) AS failed_files,
+                            COALESCE(SUM(is_deleted = 0 AND extraction_status = 'skipped'), 0) AS skipped_files,
+                            COALESCE(SUM(is_deleted = 0 AND vector_id IS NOT NULL), 0) AS files_with_vectors,
+                            COALESCE(SUM(is_deleted = 1), 0) AS soft_deleted_files
+                        FROM files
+                        WHERE user_id = %s;
+                        """,
+                        (user_id,),
+                    )
+                else:
+                    cur.callproc("sp_get_index_stats")
                 row = cur.fetchone()
                 if row:
                     return {k: int(v) if v is not None else 0 for k, v in row.items()}
@@ -233,12 +350,15 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def delete_folder_record(self, folder_id: int) -> None:
+    def delete_folder_record(self, folder_id: int, user_id: Optional[int] = None) -> None:
         """Permanently deletes the folder record after vector cleanup is completed."""
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM indexed_folders WHERE id = %s", (folder_id,))
+                if user_id is not None:
+                    cur.execute("DELETE FROM indexed_folders WHERE id = %s AND user_id = %s", (folder_id, user_id))
+                else:
+                    cur.execute("DELETE FROM indexed_folders WHERE id = %s", (folder_id,))
         except Exception as e:
             logger.error(f"Error deleting folder record {folder_id}: {e}")
         finally:
@@ -249,13 +369,23 @@ class MetadataStore:
         operation: str,
         folder_id: Optional[int],
         status: str,
-        details: Optional[Dict[str, Any]] = None
+        details: Optional[Dict[str, Any]] = None,
+        user_id: Optional[int] = None,
     ) -> Optional[int]:
-        """Invokes sp_log_operation."""
+        """Logs an operation scoped to user_id when provided or via sp_log_operation."""
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
                 details_json = json.dumps(details) if details is not None else None
+                if user_id is not None:
+                    cur.execute(
+                        """
+                        INSERT INTO operation_logs (user_id, operation, folder_id, status, details_json, created_at)
+                        VALUES (%s, %s, %s, %s, %s, CURRENT_TIMESTAMP);
+                        """,
+                        (user_id, operation, folder_id, status, details_json),
+                    )
+                    return cur.lastrowid
                 cur.callproc("sp_log_operation", (operation, folder_id, status, details_json))
                 row = cur.fetchone()
                 return row.get("operation_id") if row else None
@@ -279,12 +409,51 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def reset_all_for_rebuild(self) -> None:
-        """Invokes sp_reset_all_for_rebuild."""
+    def reset_all_for_rebuild(self, user_id: Optional[int] = None) -> List[int]:
+        """Resets files for rebuild (scoped to user_id when provided). Returns affected vector_ids."""
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
+                if user_id is not None:
+                    cur.execute(
+                        """
+                        SELECT vector_id FROM files
+                        WHERE user_id = %s AND is_deleted = 0 AND vector_id IS NOT NULL;
+                        """,
+                        (user_id,),
+                    )
+                    vids = [int(r["vector_id"]) for r in (cur.fetchall() or []) if r.get("vector_id") is not None]
+                    cur.execute(
+                        """
+                        UPDATE files
+                        SET extraction_status = 'pending',
+                            vector_id = NULL,
+                            retry_count = 0,
+                            error_message = NULL,
+                            indexed_at = NULL
+                        WHERE user_id = %s AND is_deleted = 0;
+                        """,
+                        (user_id,),
+                    )
+                    cur.execute(
+                        """
+                        DELETE fe FROM failed_extractions fe
+                        JOIN files f ON fe.file_id = f.id
+                        WHERE f.user_id = %s;
+                        """,
+                        (user_id,),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE indexed_folders
+                        SET scan_status = 'never', last_scan_error = NULL
+                        WHERE user_id = %s;
+                        """,
+                        (user_id,),
+                    )
+                    return vids
                 cur.callproc("sp_reset_all_for_rebuild")
+                return []
         except Exception as e:
             logger.error(f"Error in reset_all_for_rebuild: {e}")
             raise
@@ -293,51 +462,82 @@ class MetadataStore:
 
     # ---------------- Additional Operations ----------------
 
-    def add_folder(self, path: str, path_hash: str) -> Dict[str, Any]:
-        """Registers a monitored folder or reactivates it."""
+    def add_folder(self, path: str, path_hash: str, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """Registers a monitored folder or reactivates it for the given user."""
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                sql = """
-                INSERT INTO indexed_folders (path, path_hash, is_active, scan_status)
-                VALUES (%s, %s, 1, 'running')
-                ON DUPLICATE KEY UPDATE
-                    id = LAST_INSERT_ID(id),
-                    is_active = 1,
-                    scan_status = 'running',
-                    last_scan_error = NULL;
-                """
-                cur.execute(sql, (path, path_hash))
-                folder_id = cur.lastrowid
+                cur.execute(
+                    "SELECT id FROM indexed_folders WHERE path_hash = %s AND (user_id <=> %s) LIMIT 1;",
+                    (path_hash, user_id),
+                )
+                existing = cur.fetchone()
+                if existing:
+                    folder_id = existing["id"]
+                    cur.execute(
+                        """
+                        UPDATE indexed_folders
+                        SET path = %s, is_active = 1, scan_status = 'running', last_scan_error = NULL
+                        WHERE id = %s;
+                        """,
+                        (path, folder_id),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO indexed_folders (user_id, path, path_hash, is_active, scan_status)
+                        VALUES (%s, %s, %s, 1, 'running');
+                        """,
+                        (user_id, path, path_hash),
+                    )
+                    folder_id = cur.lastrowid
                 cur.execute("SELECT * FROM indexed_folders WHERE id = %s", (folder_id,))
                 return cur.fetchone()
         finally:
             conn.close()
 
-    def list_folders(self) -> List[Dict[str, Any]]:
-        """Returns all configured folders."""
+    def list_folders(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Returns configured folders (scoped to user_id when provided)."""
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM indexed_folders ORDER BY created_at ASC")
+                if user_id is not None:
+                    cur.execute(
+                        "SELECT * FROM indexed_folders WHERE user_id = %s ORDER BY created_at ASC",
+                        (user_id,),
+                    )
+                else:
+                    cur.execute("SELECT * FROM indexed_folders ORDER BY created_at ASC")
                 return list(cur.fetchall())
         finally:
             conn.close()
 
-    def get_folder_by_id(self, folder_id: int) -> Optional[Dict[str, Any]]:
+    def get_folder_by_id(self, folder_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM indexed_folders WHERE id = %s", (folder_id,))
+                if user_id is not None:
+                    cur.execute(
+                        "SELECT * FROM indexed_folders WHERE id = %s AND user_id = %s",
+                        (folder_id, user_id),
+                    )
+                else:
+                    cur.execute("SELECT * FROM indexed_folders WHERE id = %s", (folder_id,))
                 return cur.fetchone()
         finally:
             conn.close()
 
-    def get_folder_by_path_hash(self, path_hash: str) -> Optional[Dict[str, Any]]:
+    def get_folder_by_path_hash(self, path_hash: str, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM indexed_folders WHERE path_hash = %s", (path_hash,))
+                if user_id is not None:
+                    cur.execute(
+                        "SELECT * FROM indexed_folders WHERE path_hash = %s AND user_id = %s",
+                        (path_hash, user_id),
+                    )
+                else:
+                    cur.execute("SELECT * FROM indexed_folders WHERE path_hash = %s AND user_id IS NULL", (path_hash,))
                 return cur.fetchone()
         finally:
             conn.close()
@@ -362,31 +562,47 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def get_active_folder_paths(self) -> List[str]:
-        """Returns list of normalized root paths for all active folders."""
+    def get_active_folder_paths(self, user_id: Optional[int] = None) -> List[str]:
+        """Returns list of normalized root paths for active folders (scoped to user_id when provided)."""
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT path FROM indexed_folders WHERE is_active = 1")
+                if user_id is not None:
+                    cur.execute("SELECT path FROM indexed_folders WHERE is_active = 1 AND user_id = %s", (user_id,))
+                else:
+                    cur.execute("SELECT path FROM indexed_folders WHERE is_active = 1")
                 rows = cur.fetchall()
                 return [r["path"] for r in rows]
         finally:
             conn.close()
 
-    def get_file_by_id(self, file_id: int) -> Optional[Dict[str, Any]]:
+    def get_file_by_id(self, file_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM files WHERE id = %s", (file_id,))
+                if user_id is not None:
+                    cur.execute("SELECT * FROM files WHERE id = %s AND user_id = %s", (file_id, user_id))
+                else:
+                    cur.execute("SELECT * FROM files WHERE id = %s", (file_id,))
                 return cur.fetchone()
         finally:
             conn.close()
 
-    def get_file_by_path_hash(self, path_hash: str) -> Optional[Dict[str, Any]]:
+    def get_file_by_path_hash(
+        self,
+        path_hash: str,
+        user_id: Optional[int] = None,
+        folder_id: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM files WHERE path_hash = %s", (path_hash,))
+                if folder_id is not None:
+                    cur.execute("SELECT * FROM files WHERE path_hash = %s AND folder_id = %s", (path_hash, folder_id))
+                elif user_id is not None:
+                    cur.execute("SELECT * FROM files WHERE path_hash = %s AND user_id = %s", (path_hash, user_id))
+                else:
+                    cur.execute("SELECT * FROM files WHERE path_hash = %s", (path_hash,))
                 return cur.fetchone()
         finally:
             conn.close()
@@ -416,46 +632,61 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def record_search_history(self, query_text: str, result_count: int) -> None:
+    def record_search_history(self, query_text: str, result_count: int, user_id: Optional[int] = None) -> None:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "INSERT INTO search_history (query_text, result_count, searched_at) VALUES (%s, %s, CURRENT_TIMESTAMP)",
-                    (query_text[:1024], result_count)
+                    "INSERT INTO search_history (user_id, query_text, result_count, searched_at) VALUES (%s, %s, %s, CURRENT_TIMESTAMP)",
+                    (user_id, query_text[:1024], result_count)
                 )
         finally:
             conn.close()
 
-    def get_recent_history(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def get_recent_history(self, limit: int = 50, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT id, query_text, result_count, searched_at FROM search_history ORDER BY searched_at DESC LIMIT %s",
-                    (limit,)
-                )
+                if user_id is not None:
+                    cur.execute(
+                        "SELECT id, query_text, result_count, searched_at FROM search_history WHERE user_id = %s ORDER BY searched_at DESC LIMIT %s",
+                        (user_id, limit)
+                    )
+                else:
+                    cur.execute(
+                        "SELECT id, query_text, result_count, searched_at FROM search_history ORDER BY searched_at DESC LIMIT %s",
+                        (limit,)
+                    )
                 return list(cur.fetchall())
         finally:
             conn.close()
 
-    def get_zero_result_queries(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def get_zero_result_queries(self, limit: int = 50, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT id, query_text, result_count, searched_at FROM search_history WHERE result_count = 0 ORDER BY searched_at DESC LIMIT %s",
-                    (limit,)
-                )
+                if user_id is not None:
+                    cur.execute(
+                        "SELECT id, query_text, result_count, searched_at FROM search_history WHERE result_count = 0 AND user_id = %s ORDER BY searched_at DESC LIMIT %s",
+                        (user_id, limit)
+                    )
+                else:
+                    cur.execute(
+                        "SELECT id, query_text, result_count, searched_at FROM search_history WHERE result_count = 0 ORDER BY searched_at DESC LIMIT %s",
+                        (limit,)
+                    )
                 return list(cur.fetchall())
         finally:
             conn.close()
 
-    def clear_search_history(self) -> None:
+    def clear_search_history(self, user_id: Optional[int] = None) -> None:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM search_history")
+                if user_id is not None:
+                    cur.execute("DELETE FROM search_history WHERE user_id = %s", (user_id,))
+                else:
+                    cur.execute("DELETE FROM search_history")
         finally:
             conn.close()
 
@@ -482,21 +713,33 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def get_matching_filenames(self, prefix: str, limit: int = 8) -> List[str]:
+    def get_matching_filenames(self, prefix: str, limit: int = 8, user_id: Optional[int] = None) -> List[str]:
         """Provides filename suggestions for search bar autocomplete."""
         safe_prefix = prefix.replace("%", "\\%").replace("_", "\\_")
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                sql = """
-                SELECT DISTINCT filename
-                FROM files
-                WHERE is_deleted = 0
-                  AND filename LIKE CONCAT(%s, '%')
-                ORDER BY filename ASC
-                LIMIT %s;
-                """
-                cur.execute(sql, (safe_prefix, limit))
+                if user_id is not None:
+                    sql = """
+                    SELECT DISTINCT filename
+                    FROM files
+                    WHERE is_deleted = 0
+                      AND user_id = %s
+                      AND filename LIKE CONCAT(%s, '%')
+                    ORDER BY filename ASC
+                    LIMIT %s;
+                    """
+                    cur.execute(sql, (user_id, safe_prefix, limit))
+                else:
+                    sql = """
+                    SELECT DISTINCT filename
+                    FROM files
+                    WHERE is_deleted = 0
+                      AND filename LIKE CONCAT(%s, '%')
+                    ORDER BY filename ASC
+                    LIMIT %s;
+                    """
+                    cur.execute(sql, (safe_prefix, limit))
                 rows = cur.fetchall()
                 return [r["filename"] for r in rows]
         finally:
@@ -517,11 +760,16 @@ class MetadataStore:
         tag_id: Optional[int] = None,
         collection_id: Optional[int] = None,
         search: Optional[str] = None,
+        user_id: Optional[int] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """Lists files with rich pagination, facet filters, and tag associations."""
         offset = (page - 1) * page_size
         conditions = ["f.is_deleted = 0"]
         params: List[Any] = []
+
+        if user_id is not None:
+            conditions.append("f.user_id = %s")
+            params.append(user_id)
 
         if category:
             conditions.append("f.category = %s")
@@ -648,19 +896,29 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def get_document_by_id(self, file_id: int) -> Optional[Dict[str, Any]]:
+    def get_document_by_id(self, file_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Retrieves single file metadata along with tags, collections, extractions, and entities."""
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT f.id, f.folder_id, f.filename, f.full_path, f.extension,
-                           f.size_bytes, f.modified_at, f.discovered_at, f.indexed_at,
-                           f.content_hash, f.extraction_status, f.is_favorite,
-                           f.category, f.category_confidence, f.content_preview
-                    FROM files f
-                    WHERE f.id = %s AND f.is_deleted = 0;
-                """, (file_id,))
+                if user_id is not None:
+                    cur.execute("""
+                        SELECT f.id, f.folder_id, f.filename, f.full_path, f.extension,
+                               f.size_bytes, f.modified_at, f.discovered_at, f.indexed_at,
+                               f.content_hash, f.extraction_status, f.is_favorite,
+                               f.category, f.category_confidence, f.content_preview
+                        FROM files f
+                        WHERE f.id = %s AND f.user_id = %s AND f.is_deleted = 0;
+                    """, (file_id, user_id))
+                else:
+                    cur.execute("""
+                        SELECT f.id, f.folder_id, f.filename, f.full_path, f.extension,
+                               f.size_bytes, f.modified_at, f.discovered_at, f.indexed_at,
+                               f.content_hash, f.extraction_status, f.is_favorite,
+                               f.category, f.category_confidence, f.content_preview
+                        FROM files f
+                        WHERE f.id = %s AND f.is_deleted = 0;
+                    """, (file_id,))
                 doc = cur.fetchone()
                 if not doc:
                     return None
@@ -731,11 +989,17 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def toggle_favorite(self, file_id: int, is_favorite: bool) -> bool:
+    def toggle_favorite(self, file_id: int, is_favorite: bool, user_id: Optional[int] = None) -> bool:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("UPDATE files SET is_favorite = %s WHERE id = %s;", (1 if is_favorite else 0, file_id))
+                if user_id is not None:
+                    cur.execute(
+                        "UPDATE files SET is_favorite = %s WHERE id = %s AND user_id = %s AND is_deleted = 0;",
+                        (1 if is_favorite else 0, file_id, user_id),
+                    )
+                else:
+                    cur.execute("UPDATE files SET is_favorite = %s WHERE id = %s;", (1 if is_favorite else 0, file_id))
                 return cur.rowcount > 0
         finally:
             conn.close()
@@ -746,80 +1010,133 @@ class MetadataStore:
         category: str,
         confidence: float = 1.0,
         model: Optional[str] = "heuristic",
-        user_override: Optional[str] = None
-    ) -> None:
+        user_override: Optional[str] = None,
+        user_id: Optional[int] = None,
+    ) -> bool:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                sql = """
-                UPDATE files
-                SET category = %s,
-                    category_confidence = %s,
-                    category_model = %s,
-                    category_user_override = %s,
-                    category_updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s;
-                """
-                cur.execute(sql, (category, confidence, model, user_override, file_id))
-        finally:
-            conn.close()
-
-    # ---------------- Tags Management ----------------
-    def list_tags(self) -> List[Dict[str, Any]]:
-        conn = get_raw_connection()
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT id, name, color, created_at FROM tags ORDER BY name ASC;")
-                return cur.fetchall()
-        finally:
-            conn.close()
-
-    def create_tag(self, name: str, color: str = "#8b5cf6") -> Dict[str, Any]:
-        conn = get_raw_connection()
-        try:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    INSERT INTO tags (name, color) VALUES (%s, %s)
-                    ON DUPLICATE KEY UPDATE color = VALUES(color);
-                """, (name.strip(), color))
-                cur.execute("SELECT id, name, color, created_at FROM tags WHERE name = %s;", (name.strip(),))
-                return cur.fetchone()
-        finally:
-            conn.close()
-
-    def delete_tag(self, tag_id: int) -> bool:
-        conn = get_raw_connection()
-        try:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM tags WHERE id = %s;", (tag_id,))
+                if user_id is not None:
+                    sql = """
+                    UPDATE files
+                    SET category = %s,
+                        category_confidence = %s,
+                        category_model = %s,
+                        category_user_override = %s,
+                        category_updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s AND user_id = %s AND is_deleted = 0;
+                    """
+                    cur.execute(sql, (category, confidence, model, user_override, file_id, user_id))
+                else:
+                    sql = """
+                    UPDATE files
+                    SET category = %s,
+                        category_confidence = %s,
+                        category_model = %s,
+                        category_user_override = %s,
+                        category_updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s;
+                    """
+                    cur.execute(sql, (category, confidence, model, user_override, file_id))
                 return cur.rowcount > 0
         finally:
             conn.close()
 
-    def assign_tags_to_file(self, file_id: int, tag_ids: List[int]) -> None:
+    # ---------------- Tags Management ----------------
+    def list_tags(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
+                if user_id is not None:
+                    cur.execute("SELECT id, name, color, created_at FROM tags WHERE user_id = %s ORDER BY name ASC;", (user_id,))
+                else:
+                    cur.execute("SELECT id, name, color, created_at FROM tags ORDER BY name ASC;")
+                return cur.fetchall()
+        finally:
+            conn.close()
+
+    def create_tag(self, name: str, color: str = "#8b5cf6", user_id: Optional[int] = None) -> Dict[str, Any]:
+        clean_name = name.strip()
+        conn = get_raw_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM tags WHERE name = %s AND (user_id <=> %s) LIMIT 1;",
+                    (clean_name, user_id),
+                )
+                existing = cur.fetchone()
+                if existing:
+                    cur.execute("UPDATE tags SET color = %s WHERE id = %s;", (color, existing["id"]))
+                    tid = existing["id"]
+                else:
+                    cur.execute(
+                        "INSERT INTO tags (user_id, name, color) VALUES (%s, %s, %s);",
+                        (user_id, clean_name, color),
+                    )
+                    tid = cur.lastrowid
+                cur.execute("SELECT id, name, color, created_at FROM tags WHERE id = %s;", (tid,))
+                return cur.fetchone()
+        finally:
+            conn.close()
+
+    def delete_tag(self, tag_id: int, user_id: Optional[int] = None) -> bool:
+        conn = get_raw_connection()
+        try:
+            with conn.cursor() as cur:
+                if user_id is not None:
+                    cur.execute("DELETE FROM tags WHERE id = %s AND user_id = %s;", (tag_id, user_id))
+                else:
+                    cur.execute("DELETE FROM tags WHERE id = %s;", (tag_id,))
+                return cur.rowcount > 0
+        finally:
+            conn.close()
+
+    def assign_tags_to_file(self, file_id: int, tag_ids: List[int], user_id: Optional[int] = None) -> bool:
+        conn = get_raw_connection()
+        try:
+            with conn.cursor() as cur:
+                if user_id is not None:
+                    cur.execute("SELECT id FROM files WHERE id = %s AND user_id = %s AND is_deleted = 0;", (file_id, user_id))
+                    if not cur.fetchone():
+                        return False
                 cur.execute("DELETE FROM file_tags WHERE file_id = %s;", (file_id,))
                 for tid in tag_ids:
+                    if user_id is not None:
+                        cur.execute("SELECT id FROM tags WHERE id = %s AND user_id = %s;", (tid, user_id))
+                        if not cur.fetchone():
+                            continue
                     cur.execute("INSERT IGNORE INTO file_tags (file_id, tag_id) VALUES (%s, %s);", (file_id, tid))
+                return True
         finally:
             conn.close()
 
     # ---------------- Collections Management ----------------
-    def list_collections(self) -> List[Dict[str, Any]]:
+    def list_collections(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT c.id, c.name, c.description, c.is_smart, c.rules_json, c.color,
-                           c.created_at, c.updated_at,
-                           COUNT(ci.file_id) as item_count
-                    FROM collections c
-                    LEFT JOIN collection_items ci ON c.id = ci.collection_id
-                    GROUP BY c.id
-                    ORDER BY c.name ASC;
-                """)
+                if user_id is not None:
+                    cur.execute("""
+                        SELECT c.id, c.name, c.description, c.is_smart, c.rules_json, c.color,
+                               c.created_at, c.updated_at,
+                               COUNT(f.id) as item_count
+                        FROM collections c
+                        LEFT JOIN collection_items ci ON c.id = ci.collection_id
+                        LEFT JOIN files f ON ci.file_id = f.id AND f.is_deleted = 0 AND f.user_id = %s
+                        WHERE c.user_id = %s
+                        GROUP BY c.id
+                        ORDER BY c.name ASC;
+                    """, (user_id, user_id))
+                else:
+                    cur.execute("""
+                        SELECT c.id, c.name, c.description, c.is_smart, c.rules_json, c.color,
+                               c.created_at, c.updated_at,
+                               COUNT(ci.file_id) as item_count
+                        FROM collections c
+                        LEFT JOIN collection_items ci ON c.id = ci.collection_id
+                        GROUP BY c.id
+                        ORDER BY c.name ASC;
+                    """)
                 rows = cur.fetchall()
                 for r in rows:
                     if r.get("rules_json") and isinstance(r["rules_json"], str):
@@ -837,16 +1154,17 @@ class MetadataStore:
         description: Optional[str] = None,
         is_smart: bool = False,
         rules_json: Optional[Dict[str, Any]] = None,
-        color: str = "#6366f1"
+        color: str = "#6366f1",
+        user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         rules_str = json.dumps(rules_json) if rules_json else None
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
                 cur.execute("""
-                    INSERT INTO collections (name, description, is_smart, rules_json, color)
-                    VALUES (%s, %s, %s, %s, %s);
-                """, (name.strip(), description, 1 if is_smart else 0, rules_str, color))
+                    INSERT INTO collections (user_id, name, description, is_smart, rules_json, color)
+                    VALUES (%s, %s, %s, %s, %s, %s);
+                """, (user_id, name.strip(), description, 1 if is_smart else 0, rules_str, color))
                 new_id = cur.lastrowid
                 cur.execute("SELECT * FROM collections WHERE id = %s;", (new_id,))
                 res = cur.fetchone()
@@ -863,7 +1181,8 @@ class MetadataStore:
         description: Optional[str] = None,
         is_smart: Optional[bool] = None,
         rules_json: Optional[Dict[str, Any]] = None,
-        color: Optional[str] = None
+        color: Optional[str] = None,
+        user_id: Optional[int] = None,
     ) -> Optional[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
@@ -889,29 +1208,52 @@ class MetadataStore:
                 if not fields:
                     return None
 
-                params.append(collection_id)
-                sql = f"UPDATE collections SET {', '.join(fields)} WHERE id = %s;"
-                cur.execute(sql, tuple(params))
-                cur.execute("SELECT * FROM collections WHERE id = %s;", (collection_id,))
-                return cur.fetchone()
+                if user_id is not None:
+                    params.extend([collection_id, user_id])
+                    sql = f"UPDATE collections SET {', '.join(fields)} WHERE id = %s AND user_id = %s;"
+                    cur.execute(sql, tuple(params))
+                    cur.execute("SELECT * FROM collections WHERE id = %s AND user_id = %s;", (collection_id, user_id))
+                else:
+                    params.append(collection_id)
+                    sql = f"UPDATE collections SET {', '.join(fields)} WHERE id = %s;"
+                    cur.execute(sql, tuple(params))
+                    cur.execute("SELECT * FROM collections WHERE id = %s;", (collection_id,))
+                res = cur.fetchone()
+                if res and res.get("rules_json") and isinstance(res["rules_json"], str):
+                    try:
+                        res["rules_json"] = json.loads(res["rules_json"])
+                    except Exception:
+                        res["rules_json"] = None
+                return res
         finally:
             conn.close()
 
-    def delete_collection(self, collection_id: int) -> bool:
+    def delete_collection(self, collection_id: int, user_id: Optional[int] = None) -> bool:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM collections WHERE id = %s;", (collection_id,))
+                if user_id is not None:
+                    cur.execute("DELETE FROM collections WHERE id = %s AND user_id = %s;", (collection_id, user_id))
+                else:
+                    cur.execute("DELETE FROM collections WHERE id = %s;", (collection_id,))
                 return cur.rowcount > 0
         finally:
             conn.close()
 
-    def add_files_to_collection(self, collection_id: int, file_ids: List[int]) -> int:
+    def add_files_to_collection(self, collection_id: int, file_ids: List[int], user_id: Optional[int] = None) -> int:
         conn = get_raw_connection()
         try:
             count = 0
             with conn.cursor() as cur:
+                if user_id is not None:
+                    cur.execute("SELECT id FROM collections WHERE id = %s AND user_id = %s;", (collection_id, user_id))
+                    if not cur.fetchone():
+                        return 0
                 for fid in file_ids:
+                    if user_id is not None:
+                        cur.execute("SELECT id FROM files WHERE id = %s AND user_id = %s AND is_deleted = 0;", (fid, user_id))
+                        if not cur.fetchone():
+                            continue
                     cur.execute("""
                         INSERT IGNORE INTO collection_items (collection_id, file_id)
                         VALUES (%s, %s);
@@ -921,11 +1263,15 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def remove_files_from_collection(self, collection_id: int, file_ids: List[int]) -> int:
+    def remove_files_from_collection(self, collection_id: int, file_ids: List[int], user_id: Optional[int] = None) -> int:
         conn = get_raw_connection()
         try:
             count = 0
             with conn.cursor() as cur:
+                if user_id is not None:
+                    cur.execute("SELECT id FROM collections WHERE id = %s AND user_id = %s;", (collection_id, user_id))
+                    if not cur.fetchone():
+                        return 0
                 for fid in file_ids:
                     cur.execute("""
                         DELETE FROM collection_items
@@ -961,34 +1307,56 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def get_all_entities(self, limit: int = 200) -> List[Dict[str, Any]]:
+    def get_all_entities(self, limit: int = 200, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT de.entity_name, de.entity_type, COUNT(DISTINCT de.file_id) as file_count,
-                           SUM(de.occurrences) as total_occurrences
-                    FROM document_entities de
-                    GROUP BY de.entity_name, de.entity_type
-                    ORDER BY total_occurrences DESC
-                    LIMIT %s;
-                """, (limit,))
+                if user_id is not None:
+                    cur.execute("""
+                        SELECT de.entity_name, de.entity_type, COUNT(DISTINCT de.file_id) as file_count,
+                               SUM(de.occurrences) as total_occurrences
+                        FROM document_entities de
+                        JOIN files f ON de.file_id = f.id
+                        WHERE f.is_deleted = 0 AND f.user_id = %s
+                        GROUP BY de.entity_name, de.entity_type
+                        ORDER BY total_occurrences DESC
+                        LIMIT %s;
+                    """, (user_id, limit))
+                else:
+                    cur.execute("""
+                        SELECT de.entity_name, de.entity_type, COUNT(DISTINCT de.file_id) as file_count,
+                               SUM(de.occurrences) as total_occurrences
+                        FROM document_entities de
+                        GROUP BY de.entity_name, de.entity_type
+                        ORDER BY total_occurrences DESC
+                        LIMIT %s;
+                    """, (limit,))
                 return cur.fetchall()
         finally:
             conn.close()
 
-    def get_entity_file_relationships(self, limit: int = 300) -> List[Dict[str, Any]]:
+    def get_entity_file_relationships(self, limit: int = 300, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT de.file_id, f.filename, de.entity_name, de.entity_type, de.occurrences
-                    FROM document_entities de
-                    JOIN files f ON de.file_id = f.id
-                    WHERE f.is_deleted = 0
-                    ORDER BY de.occurrences DESC
-                    LIMIT %s;
-                """, (limit,))
+                if user_id is not None:
+                    cur.execute("""
+                        SELECT de.file_id, f.filename, de.entity_name, de.entity_type, de.occurrences
+                        FROM document_entities de
+                        JOIN files f ON de.file_id = f.id
+                        WHERE f.is_deleted = 0 AND f.user_id = %s
+                        ORDER BY de.occurrences DESC
+                        LIMIT %s;
+                    """, (user_id, limit))
+                else:
+                    cur.execute("""
+                        SELECT de.file_id, f.filename, de.entity_name, de.entity_type, de.occurrences
+                        FROM document_entities de
+                        JOIN files f ON de.file_id = f.id
+                        WHERE f.is_deleted = 0
+                        ORDER BY de.occurrences DESC
+                        LIMIT %s;
+                    """, (limit,))
                 return cur.fetchall()
         finally:
             conn.close()
@@ -1014,19 +1382,30 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def get_timeline_events(self, limit: int = 100) -> List[Dict[str, Any]]:
+    def get_timeline_events(self, limit: int = 100, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT te.id, te.file_id, f.filename, te.event_date, te.event_title,
-                           te.event_description, te.confidence, te.source_page, te.source_excerpt
-                    FROM document_timeline_events te
-                    JOIN files f ON te.file_id = f.id
-                    WHERE f.is_deleted = 0
-                    ORDER BY te.event_date DESC
-                    LIMIT %s;
-                """, (limit,))
+                if user_id is not None:
+                    cur.execute("""
+                        SELECT te.id, te.file_id, f.filename, te.event_date, te.event_title,
+                               te.event_description, te.confidence, te.source_page, te.source_excerpt
+                        FROM document_timeline_events te
+                        JOIN files f ON te.file_id = f.id
+                        WHERE f.is_deleted = 0 AND f.user_id = %s
+                        ORDER BY te.event_date DESC
+                        LIMIT %s;
+                    """, (user_id, limit))
+                else:
+                    cur.execute("""
+                        SELECT te.id, te.file_id, f.filename, te.event_date, te.event_title,
+                               te.event_description, te.confidence, te.source_page, te.source_excerpt
+                        FROM document_timeline_events te
+                        JOIN files f ON te.file_id = f.id
+                        WHERE f.is_deleted = 0
+                        ORDER BY te.event_date DESC
+                        LIMIT %s;
+                    """, (limit,))
                 rows = cur.fetchall()
                 for r in rows:
                     if isinstance(r["event_date"], datetime):
@@ -1040,28 +1419,43 @@ class MetadataStore:
             conn.close()
 
     # ---------------- AI Assistant Conversations ----------------
-    def list_conversations(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_conversations(self, limit: int = 50, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT c.id, c.title, c.scope_type, c.scope_id, c.created_at, c.updated_at,
-                           COUNT(m.id) as message_count
-                    FROM ai_conversations c
-                    LEFT JOIN ai_messages m ON c.id = m.conversation_id
-                    GROUP BY c.id
-                    ORDER BY c.updated_at DESC
-                    LIMIT %s;
-                """, (limit,))
+                if user_id is not None:
+                    cur.execute("""
+                        SELECT c.id, c.title, c.scope_type, c.scope_id, c.created_at, c.updated_at,
+                               COUNT(m.id) as message_count
+                        FROM ai_conversations c
+                        LEFT JOIN ai_messages m ON c.id = m.conversation_id
+                        WHERE c.user_id = %s
+                        GROUP BY c.id
+                        ORDER BY c.updated_at DESC
+                        LIMIT %s;
+                    """, (user_id, limit))
+                else:
+                    cur.execute("""
+                        SELECT c.id, c.title, c.scope_type, c.scope_id, c.created_at, c.updated_at,
+                               COUNT(m.id) as message_count
+                        FROM ai_conversations c
+                        LEFT JOIN ai_messages m ON c.id = m.conversation_id
+                        GROUP BY c.id
+                        ORDER BY c.updated_at DESC
+                        LIMIT %s;
+                    """, (limit,))
                 return cur.fetchall()
         finally:
             conn.close()
 
-    def get_conversation(self, conv_id: str) -> Optional[Dict[str, Any]]:
+    def get_conversation(self, conv_id: str, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM ai_conversations WHERE id = %s;", (conv_id,))
+                if user_id is not None:
+                    cur.execute("SELECT * FROM ai_conversations WHERE id = %s AND user_id = %s;", (conv_id, user_id))
+                else:
+                    cur.execute("SELECT * FROM ai_conversations WHERE id = %s;", (conv_id,))
                 conv = cur.fetchone()
                 if not conv:
                     return None
@@ -1088,15 +1482,22 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def create_or_update_conversation(self, conv_id: str, title: str, scope_type: str = "all", scope_id: Optional[str] = None) -> None:
+    def create_or_update_conversation(
+        self,
+        conv_id: str,
+        title: str,
+        scope_type: str = "all",
+        scope_id: Optional[str] = None,
+        user_id: Optional[int] = None,
+    ) -> None:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
                 cur.execute("""
-                    INSERT INTO ai_conversations (id, title, scope_type, scope_id)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO ai_conversations (id, user_id, title, scope_type, scope_id)
+                    VALUES (%s, %s, %s, %s, %s)
                     ON DUPLICATE KEY UPDATE title = VALUES(title), updated_at = CURRENT_TIMESTAMP;
-                """, (conv_id, title, scope_type, scope_id))
+                """, (conv_id, user_id, title, scope_type, scope_id))
         finally:
             conn.close()
 
@@ -1115,21 +1516,30 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def delete_conversation(self, conv_id: str) -> bool:
+    def delete_conversation(self, conv_id: str, user_id: Optional[int] = None) -> bool:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM ai_conversations WHERE id = %s;", (conv_id,))
+                if user_id is not None:
+                    cur.execute("DELETE FROM ai_conversations WHERE id = %s AND user_id = %s;", (conv_id, user_id))
+                else:
+                    cur.execute("DELETE FROM ai_conversations WHERE id = %s;", (conv_id,))
                 return cur.rowcount > 0
         finally:
             conn.close()
 
     # ---------------- Saved Searches ----------------
-    def list_saved_searches(self) -> List[Dict[str, Any]]:
+    def list_saved_searches(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT id, name, query_text, filters_json, created_at FROM saved_searches ORDER BY created_at DESC;")
+                if user_id is not None:
+                    cur.execute(
+                        "SELECT id, name, query_text, filters_json, created_at FROM saved_searches WHERE user_id = %s ORDER BY created_at DESC;",
+                        (user_id,),
+                    )
+                else:
+                    cur.execute("SELECT id, name, query_text, filters_json, created_at FROM saved_searches ORDER BY created_at DESC;")
                 rows = cur.fetchall()
                 for r in rows:
                     if r.get("filters_json") and isinstance(r["filters_json"], str):
@@ -1141,15 +1551,21 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def create_saved_search(self, name: str, query_text: str, filters_json: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def create_saved_search(
+        self,
+        name: str,
+        query_text: str,
+        filters_json: Optional[Dict[str, Any]] = None,
+        user_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
         filters_str = json.dumps(filters_json) if filters_json else None
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
                 cur.execute("""
-                    INSERT INTO saved_searches (name, query_text, filters_json)
-                    VALUES (%s, %s, %s);
-                """, (name.strip(), query_text, filters_str))
+                    INSERT INTO saved_searches (user_id, name, query_text, filters_json)
+                    VALUES (%s, %s, %s, %s);
+                """, (user_id, name.strip(), query_text, filters_str))
                 nid = cur.lastrowid
                 cur.execute("SELECT * FROM saved_searches WHERE id = %s;", (nid,))
                 res = cur.fetchone()
@@ -1159,99 +1575,127 @@ class MetadataStore:
         finally:
             conn.close()
 
-    def delete_saved_search(self, search_id: int) -> bool:
+    def delete_saved_search(self, search_id: int, user_id: Optional[int] = None) -> bool:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM saved_searches WHERE id = %s;", (search_id,))
+                if user_id is not None:
+                    cur.execute("DELETE FROM saved_searches WHERE id = %s AND user_id = %s;", (search_id, user_id))
+                else:
+                    cur.execute("DELETE FROM saved_searches WHERE id = %s;", (search_id,))
                 return cur.rowcount > 0
         finally:
             conn.close()
 
     # ---------------- Dashboard & Analytics ----------------
-    def get_dashboard_metrics(self) -> Dict[str, Any]:
+    def get_dashboard_metrics(self, user_id: Optional[int] = None) -> Dict[str, Any]:
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
+                user_filter = " AND user_id = %s" if user_id is not None else ""
+                user_params: Tuple[Any, ...] = (user_id,) if user_id is not None else ()
+
                 # 1. Total docs, storage
-                cur.execute("""
+                cur.execute(f"""
                     SELECT COUNT(*) as total_docs,
                            COALESCE(SUM(size_bytes), 0) as total_storage,
                            SUM(CASE WHEN DATE(discovered_at) = CURRENT_DATE THEN 1 ELSE 0 END) as indexed_today,
                            SUM(CASE WHEN extraction_status = 'failed' THEN 1 ELSE 0 END) as failed_jobs
                     FROM files
-                    WHERE is_deleted = 0;
-                """)
+                    WHERE is_deleted = 0{user_filter};
+                """, user_params)
                 m = cur.fetchone()
 
                 # 2. Monitored active folders
-                cur.execute("SELECT COUNT(*) as active_folders FROM indexed_folders WHERE is_active = 1;")
+                cur.execute(f"SELECT COUNT(*) as active_folders FROM indexed_folders WHERE is_active = 1{user_filter};", user_params)
                 active_f = cur.fetchone()["active_folders"]
 
                 # 3. File type breakdown
-                cur.execute("""
+                cur.execute(f"""
                     SELECT extension, COUNT(*) as count
                     FROM files
-                    WHERE is_deleted = 0
+                    WHERE is_deleted = 0{user_filter}
                     GROUP BY extension
                     ORDER BY count DESC
                     LIMIT 8;
-                """)
+                """, user_params)
                 ft_rows = cur.fetchall()
 
                 # 4. Category breakdown
-                cur.execute("""
+                cur.execute(f"""
                     SELECT COALESCE(category, 'General Document') as cat, COUNT(*) as count
                     FROM files
-                    WHERE is_deleted = 0
+                    WHERE is_deleted = 0{user_filter}
                     GROUP BY cat
                     ORDER BY count DESC
                     LIMIT 8;
-                """)
+                """, user_params)
                 cat_rows = cur.fetchall()
 
                 # 5. Indexing breakdown
-                cur.execute("""
+                cur.execute(f"""
                     SELECT extraction_status, COUNT(*) as count
                     FROM files
-                    WHERE is_deleted = 0
+                    WHERE is_deleted = 0{user_filter}
                     GROUP BY extraction_status;
-                """)
+                """, user_params)
                 st_rows = cur.fetchall()
 
                 # 6. Recent documents
-                cur.execute("""
+                cur.execute(f"""
                     SELECT id, folder_id, filename, full_path, extension, size_bytes,
                            modified_at, discovered_at, indexed_at, extraction_status,
                            is_favorite, category, content_preview
                     FROM files
-                    WHERE is_deleted = 0
+                    WHERE is_deleted = 0{user_filter}
                     ORDER BY discovered_at DESC
                     LIMIT 6;
-                """)
+                """, user_params)
                 recent_docs = cur.fetchall()
 
                 # 7. Recent searches
-                cur.execute("""
-                    SELECT id, query_text, result_count, searched_at
-                    FROM search_history
-                    ORDER BY searched_at DESC
-                    LIMIT 6;
-                """)
+                if user_id is not None:
+                    cur.execute("""
+                        SELECT id, query_text, result_count, searched_at
+                        FROM search_history
+                        WHERE user_id = %s
+                        ORDER BY searched_at DESC
+                        LIMIT 6;
+                    """, (user_id,))
+                else:
+                    cur.execute("""
+                        SELECT id, query_text, result_count, searched_at
+                        FROM search_history
+                        ORDER BY searched_at DESC
+                        LIMIT 6;
+                    """)
                 recent_searches = cur.fetchall()
 
                 # 8. Duplicate count (hash collision)
-                cur.execute("""
-                    SELECT COUNT(*) as dup_count
-                    FROM files
-                    WHERE is_deleted = 0 AND content_hash IN (
-                        SELECT content_hash
+                if user_id is not None:
+                    cur.execute("""
+                        SELECT COUNT(*) as dup_count
                         FROM files
-                        WHERE is_deleted = 0 AND content_hash IS NOT NULL
-                        GROUP BY content_hash
-                        HAVING COUNT(*) > 1
-                    );
-                """)
+                        WHERE is_deleted = 0 AND user_id = %s AND content_hash IN (
+                            SELECT content_hash
+                            FROM files
+                            WHERE is_deleted = 0 AND user_id = %s AND content_hash IS NOT NULL
+                            GROUP BY content_hash
+                            HAVING COUNT(*) > 1
+                        );
+                    """, (user_id, user_id))
+                else:
+                    cur.execute("""
+                        SELECT COUNT(*) as dup_count
+                        FROM files
+                        WHERE is_deleted = 0 AND content_hash IN (
+                            SELECT content_hash
+                            FROM files
+                            WHERE is_deleted = 0 AND content_hash IS NOT NULL
+                            GROUP BY content_hash
+                            HAVING COUNT(*) > 1
+                        );
+                    """)
                 dup_count = cur.fetchone()["dup_count"]
 
                 total_docs = m["total_docs"] or 0

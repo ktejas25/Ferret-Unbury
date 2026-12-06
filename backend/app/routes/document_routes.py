@@ -6,6 +6,7 @@ from app.models.schemas import (
     GenericSuccessResponse
 )
 from app.services.document_service import document_service
+from app.core.auth_middleware import get_current_user
 from app.core.security import verify_api_authorization
 
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
@@ -25,6 +26,7 @@ def list_documents(
     tag_id: Optional[int] = Query(default=None),
     collection_id: Optional[int] = Query(default=None),
     search: Optional[str] = Query(default=None),
+    session: dict = Depends(get_current_user),
 ):
     """Lists indexed files with multi-facet filtering, sorting, and pagination."""
     items, total = document_service.list_documents(
@@ -40,6 +42,7 @@ def list_documents(
         tag_id=tag_id,
         collection_id=collection_id,
         search=search,
+        user_id=session["user_id"],
     )
     total_pages = (total + page_size - 1) // page_size if total > 0 else 1
 
@@ -53,9 +56,9 @@ def list_documents(
 
 
 @router.get("/{file_id}", response_model=DocumentDetailResponse)
-def get_document_details(file_id: int = Path(..., ge=1)):
+def get_document_details(file_id: int = Path(..., ge=1), session: dict = Depends(get_current_user)):
     """Retrieves full metadata, tags, collections, extractions, and entities for a file."""
-    details = document_service.get_document_details(file_id)
+    details = document_service.get_document_details(file_id, user_id=session["user_id"])
     if not details:
         raise HTTPException(status_code=404, detail=f"Document {file_id} not found")
     return DocumentDetailResponse(
@@ -67,10 +70,10 @@ def get_document_details(file_id: int = Path(..., ge=1)):
 
 
 @router.get("/{file_id}/preview", response_model=DocumentPreviewResponse)
-def get_document_preview(file_id: int = Path(..., ge=1)):
+def get_document_preview(file_id: int = Path(..., ge=1), session: dict = Depends(get_current_user)):
     """Extracts preview text, pseudo-pages, summary, and key points for a document."""
     try:
-        preview = document_service.get_document_preview(file_id)
+        preview = document_service.get_document_preview(file_id, user_id=session["user_id"])
         if not preview:
             raise HTTPException(status_code=404, detail=f"Document {file_id} not found")
         return DocumentPreviewResponse(**preview)
@@ -83,31 +86,47 @@ def get_document_preview(file_id: int = Path(..., ge=1)):
 
 
 @router.post("/{file_id}/favorite", response_model=GenericSuccessResponse)
-def toggle_favorite(file_id: int = Path(..., ge=1), req: Optional[ToggleFavoriteRequest] = None):
+def toggle_favorite(
+    file_id: int = Path(..., ge=1),
+    req: Optional[ToggleFavoriteRequest] = None,
+    session: dict = Depends(get_current_user),
+):
     """Stars or unstars a document as a favorite."""
     is_fav = req.is_favorite if req else True
-    success = document_service.toggle_favorite(file_id, is_fav)
+    success = document_service.toggle_favorite(file_id, is_fav, user_id=session["user_id"])
     if not success:
         raise HTTPException(status_code=404, detail=f"Document {file_id} not found")
     return GenericSuccessResponse(success=True, message=f"Favorite updated to {is_fav}")
 
 
 @router.post("/{file_id}/classify", response_model=GenericSuccessResponse, dependencies=[Depends(verify_api_authorization)])
-def classify_document(file_id: int = Path(..., ge=1), req: Optional[ClassifyDocumentRequest] = None):
+def classify_document(
+    file_id: int = Path(..., ge=1),
+    req: Optional[ClassifyDocumentRequest] = None,
+    session: dict = Depends(get_current_user),
+):
     """Manually overrides or updates the category classification of a document."""
     if not req or not req.category:
         raise HTTPException(status_code=400, detail="Category is required")
     try:
-        document_service.classify_document(file_id, req.category)
+        updated = document_service.classify_document(file_id, req.category, user_id=session["user_id"])
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Document {file_id} not found")
         return GenericSuccessResponse(success=True, message=f"Document classified as {req.category}")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/{file_id}/tags", response_model=GenericSuccessResponse, dependencies=[Depends(verify_api_authorization)])
-def assign_tags(file_id: int = Path(..., ge=1), req: Optional[AssignTagsRequest] = None):
+def assign_tags(
+    file_id: int = Path(..., ge=1),
+    req: Optional[AssignTagsRequest] = None,
+    session: dict = Depends(get_current_user),
+):
     """Assigns custom tags to a document."""
     tag_ids = req.tag_ids if req else []
-    document_service.assign_tags(file_id, tag_ids)
+    ok = document_service.assign_tags(file_id, tag_ids, user_id=session["user_id"])
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Document {file_id} not found")
     return GenericSuccessResponse(success=True, message="Tags updated successfully")
 

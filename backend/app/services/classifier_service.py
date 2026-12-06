@@ -140,15 +140,16 @@ class ClassifierService:
         )
         return category, confidence
 
-    def manual_override(self, file_id: int, category: str) -> None:
+    def manual_override(self, file_id: int, category: str, user_id: Optional[int] = None) -> bool:
         if category not in CATEGORIES:
             raise ValueError(f"Invalid category: {category}")
-        metadata_store.update_document_classification(
+        return metadata_store.update_document_classification(
             file_id=file_id,
             category=category,
             confidence=1.0,
             model="user_override",
-            user_override=category
+            user_override=category,
+            user_id=user_id,
         )
 
 

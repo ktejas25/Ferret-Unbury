@@ -189,13 +189,25 @@ class VectorIndexManager:
                 except Exception as e:
                     logger.debug(f"mark_deleted on native index for ID {vector_id}: {e}")
 
-    def knn_query(self, query_vector: np.ndarray, k: int = 20) -> Tuple[List[int], List[float]]:
+    def knn_query(
+        self,
+        query_vector: np.ndarray,
+        k: int = 20,
+        allowed_vector_ids: Optional[Set[int]] = None,
+    ) -> Tuple[List[int], List[float]]:
         """
         Queries top-k nearest neighbors using Cosine similarity.
-        Guarantees that marked-deleted vectors are never returned.
+        Guarantees that marked-deleted vectors are never returned and optionally
+        restricts candidates to `allowed_vector_ids` for per-user isolation.
         """
         with self._lock:
-            active_ids = [vid for vid in self._vectors.keys() if vid not in self._deleted_ids]
+            if allowed_vector_ids is not None:
+                active_ids = [
+                    vid for vid in allowed_vector_ids
+                    if vid in self._vectors and vid not in self._deleted_ids
+                ]
+            else:
+                active_ids = [vid for vid in self._vectors.keys() if vid not in self._deleted_ids]
             if not active_ids:
                 return [], []
 
@@ -207,8 +219,8 @@ class VectorIndexManager:
                 q_vec = np.zeros(self.dim, dtype=np.float32)
                 q_vec[0] = 1.0
 
-            # 1. Native HNSW query if available
-            if self._is_native_hnsw and self._hnsw_index is not None:
+            # 1. Native HNSW query if available (only when unrestricted across global index)
+            if allowed_vector_ids is None and self._is_native_hnsw and self._hnsw_index is not None:
                 try:
                     actual_k = min(k, len(active_ids))
                     labels, distances = self._hnsw_index.knn_query(q_vec, k=actual_k)

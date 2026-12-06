@@ -70,7 +70,13 @@ class FileLifecycleService:
                 logger.error(f"FileLifecycle error upserting file {file_path}: {e}")
                 return None
 
-    def handle_file_deleted(self, file_path: str, path_hash: Optional[str] = None) -> bool:
+    def handle_file_deleted(
+        self,
+        file_path: str,
+        path_hash: Optional[str] = None,
+        folder_id: Optional[int] = None,
+        user_id: Optional[int] = None,
+    ) -> bool:
         """
         Coordinates safe file deletion:
         1. Soft-deletes file in MySQL (setting is_deleted = 1)
@@ -83,9 +89,9 @@ class FileLifecycleService:
 
             try:
                 # 1. Soft delete in DB
-                deleted_info = metadata_store.soft_delete_file(p_hash)
+                deleted_info = metadata_store.soft_delete_file(p_hash, user_id=user_id, folder_id=folder_id)
                 if not deleted_info:
-                    db_file = metadata_store.get_file_by_path_hash(p_hash)
+                    db_file = metadata_store.get_file_by_path_hash(p_hash, user_id=user_id, folder_id=folder_id)
                     if db_file:
                         deleted_info = {"file_id": db_file["id"], "vector_id": db_file.get("vector_id")}
 
@@ -114,7 +120,7 @@ class FileLifecycleService:
         """
         with self._lock:
             logger.info(f"FileLifecycle: Moving {src_path} -> {dest_path}")
-            self.handle_file_deleted(src_path)
+            self.handle_file_deleted(src_path, folder_id=folder_id)
             dest_row = self.handle_file_created_or_modified(folder_id, dest_path)
             return dest_row is not None
 

@@ -122,9 +122,14 @@ class GoogleDriveService:
         created = self.create_folder(user_id, target_name)
         return created["id"], created["name"]
 
-    def _resolve_and_validate_file(self, file_id: int, active_roots: List[str]) -> Tuple[Path, str, str, int]:
-        """Verify file exists in DB, lies within monitored roots, and passes type & size rules."""
-        details = metadata_store.get_document_by_id(file_id)
+    def _resolve_and_validate_file(
+        self,
+        file_id: int,
+        active_roots: List[str],
+        user_id: Optional[int] = None,
+    ) -> Tuple[Path, str, str, int]:
+        """Verify file exists in DB for the user, lies within monitored roots, and passes type & size rules."""
+        details = metadata_store.get_document_by_id(file_id, user_id=user_id)
         if not details or not details.get("document"):
             raise DriveUploadError(f"Document {file_id} not found", status_code=404)
 
@@ -340,14 +345,14 @@ class GoogleDriveService:
 
         # Deduplicate while preserving order
         unique_ids = list(dict.fromkeys(file_ids))
-        active_roots = [f["path"] for f in metadata_store.list_folders() if f.get("is_active")]
+        active_roots = [f["path"] for f in metadata_store.list_folders(user_id=user_id) if f.get("is_active")]
 
         validated_files: List[Tuple[int, Optional[Path], str, str, int, Optional[str]]] = []
         total_bytes = 0
 
         for fid in unique_ids:
             try:
-                real_path, fname, mime_type, size_bytes = self._resolve_and_validate_file(fid, active_roots)
+                real_path, fname, mime_type, size_bytes = self._resolve_and_validate_file(fid, active_roots, user_id=user_id)
                 validated_files.append((fid, real_path, fname, mime_type, size_bytes, None))
                 total_bytes += size_bytes
             except DriveUploadError as exc:

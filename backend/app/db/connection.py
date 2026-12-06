@@ -428,3 +428,161 @@ def init_database() -> None:
         logger.info("Pending signups schema (006) initialized successfully.")
     except Exception as e:
         logger.error(f"Failed executing pending signups migration (006): {e}")
+
+    # Apply per-user data isolation migration 007 idempotently
+    try:
+        raw_conn = get_raw_connection()
+        with raw_conn.cursor() as cur:
+            def _has_col(tbl: str, col: str) -> bool:
+                cur.execute(
+                    """
+                    SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+                    WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s;
+                    """,
+                    (settings.MYSQL_DATABASE, tbl, col),
+                )
+                return bool(cur.fetchone())
+
+            def _has_idx(tbl: str, idx: str) -> bool:
+                cur.execute(
+                    """
+                    SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+                    WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND INDEX_NAME = %s;
+                    """,
+                    (settings.MYSQL_DATABASE, tbl, idx),
+                )
+                return bool(cur.fetchone())
+
+            def _has_fk(tbl: str, fk: str) -> bool:
+                cur.execute(
+                    """
+                    SELECT CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                    WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND CONSTRAINT_NAME = %s;
+                    """,
+                    (settings.MYSQL_DATABASE, tbl, fk),
+                )
+                return bool(cur.fetchone())
+
+            is_first_isolation_upgrade = not _has_col("indexed_folders", "user_id")
+
+            # 1. indexed_folders
+            if not _has_col("indexed_folders", "user_id"):
+                cur.execute("ALTER TABLE `indexed_folders` ADD COLUMN `user_id` BIGINT UNSIGNED NULL AFTER `id`;")
+            if _has_idx("indexed_folders", "uq_folder_path_hash"):
+                cur.execute("ALTER TABLE `indexed_folders` DROP INDEX `uq_folder_path_hash`;")
+            if not _has_idx("indexed_folders", "uq_folder_user_path_hash"):
+                cur.execute("ALTER TABLE `indexed_folders` ADD UNIQUE KEY `uq_folder_user_path_hash` (`user_id`, `path_hash`);")
+            if not _has_idx("indexed_folders", "idx_folder_user"):
+                cur.execute("ALTER TABLE `indexed_folders` ADD KEY `idx_folder_user` (`user_id`, `is_active`);")
+            if not _has_fk("indexed_folders", "fk_folder_user"):
+                cur.execute(
+                    "ALTER TABLE `indexed_folders` ADD CONSTRAINT `fk_folder_user` "
+                    "FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE;"
+                )
+
+            # 2. files
+            if not _has_col("files", "user_id"):
+                cur.execute("ALTER TABLE `files` ADD COLUMN `user_id` BIGINT UNSIGNED NULL AFTER `id`;")
+            if _has_idx("files", "uq_file_path_hash"):
+                cur.execute("ALTER TABLE `files` DROP INDEX `uq_file_path_hash`;")
+            if not _has_idx("files", "uq_file_user_path_hash"):
+                cur.execute("ALTER TABLE `files` ADD UNIQUE KEY `uq_file_user_path_hash` (`user_id`, `path_hash`);")
+            if not _has_idx("files", "idx_file_user"):
+                cur.execute("ALTER TABLE `files` ADD KEY `idx_file_user` (`user_id`, `is_deleted`, `extraction_status`);")
+            if not _has_fk("files", "fk_file_user"):
+                cur.execute(
+                    "ALTER TABLE `files` ADD CONSTRAINT `fk_file_user` "
+                    "FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE;"
+                )
+
+            # 3. search_history
+            if not _has_col("search_history", "user_id"):
+                cur.execute("ALTER TABLE `search_history` ADD COLUMN `user_id` BIGINT UNSIGNED NULL AFTER `id`;")
+            if not _has_idx("search_history", "idx_search_history_user"):
+                cur.execute("ALTER TABLE `search_history` ADD KEY `idx_search_history_user` (`user_id`, `searched_at`);")
+            if not _has_fk("search_history", "fk_search_history_user"):
+                cur.execute(
+                    "ALTER TABLE `search_history` ADD CONSTRAINT `fk_search_history_user` "
+                    "FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE;"
+                )
+
+            # 4. tags
+            if not _has_col("tags", "user_id"):
+                cur.execute("ALTER TABLE `tags` ADD COLUMN `user_id` BIGINT UNSIGNED NULL AFTER `id`;")
+            if _has_idx("tags", "name"):
+                cur.execute("ALTER TABLE `tags` DROP INDEX `name`;")
+            if not _has_idx("tags", "uq_tags_user_name"):
+                cur.execute("ALTER TABLE `tags` ADD UNIQUE KEY `uq_tags_user_name` (`user_id`, `name`);")
+            if not _has_fk("tags", "fk_tags_user"):
+                cur.execute(
+                    "ALTER TABLE `tags` ADD CONSTRAINT `fk_tags_user` "
+                    "FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE;"
+                )
+
+            # 5. collections
+            if not _has_col("collections", "user_id"):
+                cur.execute("ALTER TABLE `collections` ADD COLUMN `user_id` BIGINT UNSIGNED NULL AFTER `id`;")
+            if not _has_idx("collections", "idx_collections_user"):
+                cur.execute("ALTER TABLE `collections` ADD KEY `idx_collections_user` (`user_id`);")
+            if not _has_fk("collections", "fk_collections_user"):
+                cur.execute(
+                    "ALTER TABLE `collections` ADD CONSTRAINT `fk_collections_user` "
+                    "FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE;"
+                )
+
+            # 6. ai_conversations
+            if not _has_col("ai_conversations", "user_id"):
+                cur.execute("ALTER TABLE `ai_conversations` ADD COLUMN `user_id` BIGINT UNSIGNED NULL AFTER `id`;")
+            if not _has_idx("ai_conversations", "idx_ai_conv_user"):
+                cur.execute("ALTER TABLE `ai_conversations` ADD KEY `idx_ai_conv_user` (`user_id`, `updated_at`);")
+            if not _has_fk("ai_conversations", "fk_ai_conv_user"):
+                cur.execute(
+                    "ALTER TABLE `ai_conversations` ADD CONSTRAINT `fk_ai_conv_user` "
+                    "FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE;"
+                )
+
+            # 7. saved_searches
+            if not _has_col("saved_searches", "user_id"):
+                cur.execute("ALTER TABLE `saved_searches` ADD COLUMN `user_id` BIGINT UNSIGNED NULL AFTER `id`;")
+            if not _has_idx("saved_searches", "idx_saved_searches_user"):
+                cur.execute("ALTER TABLE `saved_searches` ADD KEY `idx_saved_searches_user` (`user_id`, `created_at`);")
+            if not _has_fk("saved_searches", "fk_saved_searches_user"):
+                cur.execute(
+                    "ALTER TABLE `saved_searches` ADD CONSTRAINT `fk_saved_searches_user` "
+                    "FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE;"
+                )
+
+            # 8. operation_logs
+            if not _has_col("operation_logs", "user_id"):
+                cur.execute("ALTER TABLE `operation_logs` ADD COLUMN `user_id` BIGINT UNSIGNED NULL AFTER `id`;")
+            if not _has_idx("operation_logs", "idx_operation_user"):
+                cur.execute("ALTER TABLE `operation_logs` ADD KEY `idx_operation_user` (`user_id`, `created_at`);")
+            if not _has_fk("operation_logs", "fk_operation_user"):
+                cur.execute(
+                    "ALTER TABLE `operation_logs` ADD CONSTRAINT `fk_operation_user` "
+                    "FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE;"
+                )
+
+            # 9. One-time ownership assignment of pre-isolation data to the original earliest user
+            #    so existing data remains intact for the original account while new users start empty.
+            if is_first_isolation_upgrade:
+                cur.execute("SELECT id FROM users ORDER BY created_at ASC, id ASC LIMIT 1;")
+                owner_row = cur.fetchone()
+                if owner_row:
+                    owner_id = owner_row["id"]
+                    for tbl in (
+                        "indexed_folders",
+                        "files",
+                        "search_history",
+                        "tags",
+                        "collections",
+                        "ai_conversations",
+                        "saved_searches",
+                        "operation_logs",
+                    ):
+                        cur.execute(f"UPDATE `{tbl}` SET `user_id` = %s WHERE `user_id` IS NULL;", (owner_id,))
+
+        raw_conn.close()
+        logger.info("User data isolation schema (007) initialized successfully.")
+    except Exception as e:
+        logger.error(f"Failed executing user data isolation migration (007): {e}")

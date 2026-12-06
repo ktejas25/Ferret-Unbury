@@ -162,6 +162,9 @@ def test_email_provider_auto_detection_and_from_fallback(monkeypatch):
     monkeypatch.setattr(settings, "EMAIL_FROM", "custom@example.com")
     assert email_service._effective_from_address() == "custom@example.com"
 
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "resend,smtp")
+    assert email_service.get_effective_provider() == "smtp"
+
 
 def test_default_otp_expiry_is_one_minute(monkeypatch):
     import app.config as cfg

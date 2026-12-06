@@ -13,9 +13,9 @@ COMMON_TOPICS = [
 
 
 class KnowledgeService:
-    def get_knowledge_graph(self, filter_group: Optional[str] = None) -> Dict[str, Any]:
+    def get_knowledge_graph(self, filter_group: Optional[str] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Builds an interactive knowledge graph of documents, entities, topics, and relationships."""
-        docs, _ = metadata_store.list_documents(page=1, page_size=100)
+        docs, _ = metadata_store.list_documents(page=1, page_size=100, user_id=user_id)
 
         nodes: List[Dict[str, Any]] = []
         links: List[Dict[str, Any]] = []

@@ -26,13 +26,18 @@ class AIAssistantService:
         conversation_id: Optional[str] = None,
         scope_type: str = "all",
         scope_id: Optional[str] = None,
-        document_ids: Optional[List[int]] = None
+        document_ids: Optional[List[int]] = None,
+        user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
-        # 1. Manage Conversation Session
+        # 1. Manage Conversation Session (verify ownership if existing conversation_id provided)
+        if conversation_id:
+            existing_conv = metadata_store.get_conversation(conversation_id, user_id=user_id)
+            if not existing_conv:
+                conversation_id = None
         if not conversation_id:
             conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
             title = message[:40] + ("..." if len(message) > 40 else "")
-            metadata_store.create_or_update_conversation(conversation_id, title, scope_type, scope_id)
+            metadata_store.create_or_update_conversation(conversation_id, title, scope_type, scope_id, user_id=user_id)
 
         # 2. Persist User Message
         metadata_store.add_message(conversation_id, "user", message)
@@ -44,10 +49,15 @@ class AIAssistantService:
         # Vector search
         raw_hits: List[Tuple[Dict[str, Any], float]] = []
         try:
+            allowed_vids = metadata_store.get_user_vector_ids(user_id) if user_id is not None else None
             query_vector = embedder.embed_query(message)
-            candidate_vids, sim_scores = vector_index_manager.knn_query(query_vector, k=15)
+            candidate_vids, sim_scores = vector_index_manager.knn_query(
+                query_vector,
+                k=15,
+                allowed_vector_ids=allowed_vids,
+            )
             if candidate_vids:
-                records = metadata_store.get_files_by_vector_ids(candidate_vids)
+                records = metadata_store.get_files_by_vector_ids(candidate_vids, user_id=user_id)
                 rec_by_vid = {r.get("vector_id"): r for r in records if r.get("vector_id")}
                 for vid, score in zip(candidate_vids, sim_scores):
                     rec = rec_by_vid.get(vid)
@@ -92,7 +102,7 @@ class AIAssistantService:
 
         # Fallback keyword match if no vector citations found
         if not citations:
-            docs, _ = metadata_store.list_documents(page=1, page_size=5, search=message)
+            docs, _ = metadata_store.list_documents(page=1, page_size=5, search=message, user_id=user_id)
             for d in docs:
                 citations.append({
                     "file_id": d["id"],
@@ -162,8 +172,8 @@ class AIAssistantService:
             "suggested_followups": followups
         }
 
-    def summarize_document(self, file_id: int, mode: str = "executive") -> Dict[str, Any]:
-        preview = document_service.get_document_preview(file_id)
+    def summarize_document(self, file_id: int, mode: str = "executive", user_id: Optional[int] = None) -> Dict[str, Any]:
+        preview = document_service.get_document_preview(file_id, user_id=user_id)
         if not preview:
             raise FileNotFoundError(f"Document {file_id} not found")
 
@@ -197,14 +207,14 @@ class AIAssistantService:
             "dates_mentioned": dates
         }
 
-    def list_conversations(self) -> List[Dict[str, Any]]:
-        return metadata_store.list_conversations()
+    def list_conversations(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        return metadata_store.list_conversations(user_id=user_id)
 
-    def get_conversation(self, conv_id: str) -> Optional[Dict[str, Any]]:
-        return metadata_store.get_conversation(conv_id)
+    def get_conversation(self, conv_id: str, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        return metadata_store.get_conversation(conv_id, user_id=user_id)
 
-    def delete_conversation(self, conv_id: str) -> bool:
-        return metadata_store.delete_conversation(conv_id)
+    def delete_conversation(self, conv_id: str, user_id: Optional[int] = None) -> bool:
+        return metadata_store.delete_conversation(conv_id, user_id=user_id)
 
 
 ai_assistant_service = AIAssistantService()

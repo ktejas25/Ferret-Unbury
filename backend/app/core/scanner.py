@@ -191,7 +191,7 @@ class FolderScanner:
                 for db_f in db_files:
                     if not db_f.get("is_deleted") and db_f.get("path_hash") not in discovered_hashes:
                         logger.info(f"Complete scan verified missing file: {db_f.get('full_path')}")
-                        file_lifecycle.handle_file_deleted(db_f["full_path"], path_hash=db_f.get("path_hash"))
+                        file_lifecycle.handle_file_deleted(db_f["full_path"], path_hash=db_f.get("path_hash"), folder_id=folder_id)
                         metrics.reconciled_deleted_files += 1
             else:
                 logger.info(

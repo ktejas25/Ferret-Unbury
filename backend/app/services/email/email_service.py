@@ -23,10 +23,17 @@ class EmailService:
         self._providers[provider.name.strip().lower()] = provider
 
     def get_effective_provider(self) -> str:
-        provider = (settings.EMAIL_PROVIDER or "smtp").strip().lower()
-        if provider == "console":
+        raw = (settings.EMAIL_PROVIDER or "smtp").strip().lower()
+        if not raw:
             return "smtp"
-        return provider
+        candidates = [part.strip() for part in raw.split(",") if part.strip()]
+        if not candidates:
+            return "smtp"
+        for candidate in candidates:
+            mapped = "smtp" if candidate == "console" else candidate
+            if mapped in self._providers:
+                return mapped
+        return raw
 
     def _effective_from_address(self, provider: Optional[str] = None) -> str:
         active_provider = provider or self.get_effective_provider()

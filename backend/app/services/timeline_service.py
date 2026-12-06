@@ -1,19 +1,19 @@
 import re
 from datetime import datetime
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from app.core.metadata_store import metadata_store
 
 
 class TimelineService:
-    def get_timeline(self, limit: int = 100) -> Dict[str, Any]:
+    def get_timeline(self, limit: int = 100, user_id: Optional[int] = None) -> Dict[str, Any]:
         """Returns chronological events extracted from indexed documents."""
         # Check if stored events exist in database
-        stored_events = metadata_store.get_timeline_events(limit=limit)
+        stored_events = metadata_store.get_timeline_events(limit=limit, user_id=user_id)
         if stored_events:
             return {"events": stored_events, "total": len(stored_events)}
 
         # Dynamically extract timeline events from indexed documents
-        docs, _ = metadata_store.list_documents(page=1, page_size=60)
+        docs, _ = metadata_store.list_documents(page=1, page_size=60, user_id=user_id)
         events: List[Dict[str, Any]] = []
 
         date_regex = re.compile(r"\b((?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01]))\b")

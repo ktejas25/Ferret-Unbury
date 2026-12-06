@@ -23,7 +23,7 @@ class SearchService:
     filename fallback search, search suggestions, and safe OS file launching.
     """
 
-    def search(self, req: SearchRequest) -> SearchResponse:
+    def search(self, req: SearchRequest, user_id: Optional[int] = None) -> SearchResponse:
         start_time = time.perf_counter()
         query = req.query.strip()
         top_k = req.top_k or 20
@@ -36,10 +36,15 @@ class SearchService:
         # 1. Semantic Vector Search Channel
         semantic_records: List[Dict[str, Any]] = []
         try:
+            allowed_vids = metadata_store.get_user_vector_ids(user_id) if user_id is not None else None
             q_emb = embedder.embed_query(query)
-            candidate_vids, sim_scores = vector_index_manager.knn_query(q_emb, k=max(top_k * 3, 50))
+            candidate_vids, sim_scores = vector_index_manager.knn_query(
+                q_emb,
+                k=max(top_k * 3, 50),
+                allowed_vector_ids=allowed_vids,
+            )
             if candidate_vids:
-                semantic_records = metadata_store.get_files_by_vector_ids(candidate_vids)
+                semantic_records = metadata_store.get_files_by_vector_ids(candidate_vids, user_id=user_id)
                 # Map records by vector_id to preserve rank order
                 rec_by_vid = {r.get("vector_id"): r for r in semantic_records if r.get("vector_id")}
                 for rank, vid in enumerate(candidate_vids, start=1):
@@ -52,7 +57,7 @@ class SearchService:
             logger.error(f"Semantic search channel error: {e}")
 
         # 2. Filename Lexical Matching Channel
-        filename_records = metadata_store.search_fallback_filename(query, limit=top_k * 3)
+        filename_records = metadata_store.search_fallback_filename(query, limit=top_k * 3, user_id=user_id)
         q_lower = query.lower().strip()
         q_tokens = [t.lower() for t in query.replace(".", " ").replace("_", " ").replace("-", " ").split() if len(t) >= 2]
 
@@ -93,7 +98,7 @@ class SearchService:
 
         # 4. Record search history
         try:
-            metadata_store.record_search_history(query, len(items))
+            metadata_store.record_search_history(query, len(items), user_id=user_id)
         except Exception as e:
             logger.warning(f"Could not record search history: {e}")
 
@@ -159,14 +164,20 @@ class SearchService:
 
         return filtered_items
 
-    def open_file(self, file_id: Optional[int], path: Optional[str], open_folder: bool = False) -> Tuple[bool, str]:
+    def open_file(
+        self,
+        file_id: Optional[int],
+        path: Optional[str],
+        open_folder: bool = False,
+        user_id: Optional[int] = None,
+    ) -> Tuple[bool, str]:
         """
         Validates target path against active monitored roots to defend against
         path traversal and unmonitored file access, then invokes safe OS launch.
         """
         target_path: Optional[str] = None
         if file_id:
-            record = metadata_store.get_file_by_id(file_id)
+            record = metadata_store.get_file_by_id(file_id, user_id=user_id)
             if not record:
                 return False, "File record not found in database"
             target_path = record["full_path"]
@@ -177,7 +188,7 @@ class SearchService:
             return False, "No file ID or path provided"
 
         # Security check: Validate resolved realpath and symlink target against active roots
-        active_roots = metadata_store.get_active_folder_paths()
+        active_roots = metadata_store.get_active_folder_paths(user_id=user_id)
         is_safe, error_msg, validated_p = validate_path_within_roots(target_path, active_roots)
         if not is_safe or validated_p is None:
             return False, error_msg
@@ -209,7 +220,7 @@ class SearchService:
             logger.error(f"Failed to open file '{target_path}': {e}")
             return False, f"Failed to open file: {e}"
 
-    def get_suggestions(self, prefix: str) -> List[str]:
+    def get_suggestions(self, prefix: str, user_id: Optional[int] = None) -> List[str]:
         """Returns up to 8 search suggestions from recent queries and matching filenames."""
         prefix = prefix.strip()
         if not prefix:
@@ -218,7 +229,7 @@ class SearchService:
         suggestions: List[str] = []
 
         # From recent history
-        history = metadata_store.get_recent_history(limit=50)
+        history = metadata_store.get_recent_history(limit=50, user_id=user_id)
         for h in history:
             q = h.get("query_text", "")
             if q.lower().startswith(prefix.lower()) and q not in suggestions:
@@ -227,7 +238,7 @@ class SearchService:
                     break
 
         # From indexed filenames
-        filenames = metadata_store.get_matching_filenames(prefix, limit=8)
+        filenames = metadata_store.get_matching_filenames(prefix, limit=8, user_id=user_id)
         for fname in filenames:
             if fname not in suggestions:
                 suggestions.append(fname)
@@ -299,7 +310,8 @@ class SearchService:
         min_size_bytes: Optional[int] = None,
         max_size_bytes: Optional[int] = None,
         min_score: Optional[float] = None,
-        similar_file_id: Optional[int] = None
+        similar_file_id: Optional[int] = None,
+        user_id: Optional[int] = None,
     ) -> SearchResponse:
         """Executes targeted multi-mode search with deep multi-facet filtering."""
         target_query = query.strip()
@@ -318,7 +330,7 @@ class SearchService:
 
         # 2. Similar Document Search Mode
         if search_mode == "similar" and similar_file_id:
-            doc_info = metadata_store.get_document_by_id(similar_file_id)
+            doc_info = metadata_store.get_document_by_id(similar_file_id, user_id=user_id)
             if doc_info:
                 preview = doc_info["document"].get("content_preview") or doc_info["document"]["filename"]
                 target_query = preview[:300]
@@ -331,13 +343,13 @@ class SearchService:
             date_from=date_from,
             date_to=date_to
         )
-        base_res = self.search(req)
+        base_res = self.search(req, user_id=user_id)
 
         # 3. Post-filter for Categories, Folders, Sizes, Min Score
         filtered_results = []
         for item in base_res.results:
             # Check file metadata
-            f_detail = metadata_store.get_document_by_id(item.file_id)
+            f_detail = metadata_store.get_document_by_id(item.file_id, user_id=user_id)
             if not f_detail:
                 continue
             doc = f_detail["document"]
@@ -374,14 +386,20 @@ class SearchService:
         )
 
     # ---------------- Saved Searches ----------------
-    def list_saved_searches(self) -> List[Dict[str, Any]]:
-        return metadata_store.list_saved_searches()
+    def list_saved_searches(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        return metadata_store.list_saved_searches(user_id=user_id)
 
-    def create_saved_search(self, name: str, query_text: str, filters_json: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return metadata_store.create_saved_search(name, query_text, filters_json)
+    def create_saved_search(
+        self,
+        name: str,
+        query_text: str,
+        filters_json: Optional[Dict[str, Any]] = None,
+        user_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        return metadata_store.create_saved_search(name, query_text, filters_json, user_id=user_id)
 
-    def delete_saved_search(self, search_id: int) -> bool:
-        return metadata_store.delete_saved_search(search_id)
+    def delete_saved_search(self, search_id: int, user_id: Optional[int] = None) -> bool:
+        return metadata_store.delete_saved_search(search_id, user_id=user_id)
 
 
 search_service = SearchService()
