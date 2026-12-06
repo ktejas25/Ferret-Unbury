@@ -444,7 +444,101 @@ export interface UserProfile {
   id: number;
   email: string;
   full_name: string;
+  username?: string | null;
+  role?: string;
+  email_verified?: boolean;
+  avatar_url?: string | null;
+  timezone?: string;
   created_at?: string | null;
+}
+
+export interface FullUserProfile {
+  id: number;
+  email: string;
+  full_name: string;
+  username?: string | null;
+  role: string;
+  is_active: boolean;
+  email_verified: boolean;
+  email_verified_at?: string | null;
+  auth_provider: string;
+  has_password: boolean;
+  avatar_url?: string | null;
+  phone_number?: string | null;
+  date_of_birth?: string | null;
+  country?: string | null;
+  timezone: string;
+  bio?: string | null;
+  otp_login_enabled: boolean;
+  two_factor_enabled: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+  last_login_at?: string | null;
+  last_login_ip?: string | null;
+  last_profile_update_at?: string | null;
+}
+
+export interface UsernameAvailabilityResponse {
+  username: string;
+  available: boolean;
+  message: string;
+}
+
+export interface TwoFactorSetupResponse {
+  secret: string;
+  otpauth_uri: string;
+  issuer: string;
+  account_email: string;
+}
+
+export interface SessionItem {
+  id: number;
+  is_current: boolean;
+  ip_address?: string | null;
+  device_summary: string;
+  user_agent?: string | null;
+  created_at: string;
+  last_active_at?: string | null;
+  expires_at: string;
+}
+
+export interface SessionListResponse {
+  sessions: SessionItem[];
+  total: number;
+}
+
+export interface UserPreferences {
+  language: string;
+  theme: 'light' | 'dark' | 'system';
+  date_format: 'YYYY-MM-DD' | 'MM/DD/YYYY' | 'DD/MM/YYYY' | 'MMM D, YYYY';
+  time_format: '12h' | '24h';
+  timezone: string;
+  email_notifications: boolean;
+  security_alerts: boolean;
+  product_updates: boolean;
+  default_dashboard_view: 'overview' | 'search' | 'documents' | 'assistant' | 'analytics';
+  compact_mode: boolean;
+  items_per_page: number;
+  updated_at?: string | null;
+}
+
+export interface AccountActivityItem {
+  id: number;
+  event_type: string;
+  category: string;
+  description: string;
+  ip_address?: string | null;
+  device_summary: string;
+  metadata?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface AccountActivityResponse {
+  items: AccountActivityItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
 }
 
 export interface OtpChallengeResponse {
@@ -454,7 +548,7 @@ export interface OtpChallengeResponse {
   email: string;
   expires_in_seconds: number;
   resend_cooldown_seconds: number;
-  delivery_mode?: 'email' | 'console';
+  delivery_mode?: 'email' | 'console' | 'authenticator';
   message: string;
 }
 

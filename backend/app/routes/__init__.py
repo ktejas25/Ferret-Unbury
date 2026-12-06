@@ -11,6 +11,7 @@ from app.routes.analytics_routes import router as analytics_router
 from app.routes.auth_routes import router as auth_router
 from app.routes.google_oauth_routes import router as google_oauth_router
 from app.routes.google_drive_routes import router as google_drive_router
+from app.routes.profile_routes import router as profile_router
 
 __all__ = [
     "search_router",
@@ -26,4 +27,5 @@ __all__ = [
     "auth_router",
     "google_oauth_router",
     "google_drive_router",
+    "profile_router",
 ]

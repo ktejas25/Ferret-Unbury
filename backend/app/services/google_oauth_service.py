@@ -12,6 +12,7 @@ import httpx
 from app.config import settings
 from app.core.crypto import decrypt_token, encrypt_token, generate_pkce_pair, hash_token
 from app.db.connection import get_raw_connection
+from app.services.activity_service import activity_service
 from app.services.auth_service import AuthError, auth_service
 
 logger = logging.getLogger("file_archaeologist.google_oauth")
@@ -296,6 +297,14 @@ class GoogleOAuthService:
         finally:
             conn.close()
 
+        activity_service.record(
+            user_id=user_id,
+            event_type="google_connected",
+            category="oauth",
+            description=f"Connected Google Drive account ({google_email})",
+            metadata={"google_account_email": google_email},
+        )
+
         return {
             "flow_type": "drive_connect",
             "user_id": user_id,
@@ -562,12 +571,13 @@ class GoogleOAuthService:
                 "quota": None,
             }
 
-    def disconnect(self, user_id: int) -> bool:
+    def disconnect(self, user_id: int, client_ip: Optional[str] = None, user_agent: Optional[str] = None) -> bool:
         """Revoke the stored Google token with Google and delete the connection record."""
         row = self._get_connection_row(user_id)
         if not row:
             return False
 
+        google_email = row.get("google_account_email") or ""
         token_to_revoke: Optional[str] = None
         for col in ("refresh_token_enc", "access_token_enc"):
             if row.get(col):
@@ -593,6 +603,16 @@ class GoogleOAuthService:
                 )
         finally:
             conn.close()
+
+        activity_service.record(
+            user_id=user_id,
+            event_type="google_disconnected",
+            category="oauth",
+            description=f"Disconnected Google Drive account ({google_email})" if google_email else "Disconnected Google Drive account",
+            ip_address=client_ip,
+            user_agent=user_agent,
+            metadata={"google_account_email": google_email} if google_email else None,
+        )
 
         return True
 

@@ -39,6 +39,11 @@ class UserProfile(BaseModel):
     id: int
     email: str
     full_name: str
+    username: Optional[str] = None
+    role: str = "member"
+    email_verified: bool = True
+    avatar_url: Optional[str] = None
+    timezone: str = "UTC"
     created_at: Optional[datetime] = None
 
 

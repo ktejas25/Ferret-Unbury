@@ -1,5 +1,5 @@
 """Authentication routes: signup, password login, OTP verify/resend, Google Sign-In, logout, and session check."""
-from typing import Optional
+from typing import Optional, Union
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from app.config import settings
@@ -75,15 +75,31 @@ def signup(req: SignupRequest, request: Request):
         _raise_auth_http_error(exc)
 
 
-@router.post("/login", response_model=OtpChallengeResponse)
-def login(req: LoginRequest, request: Request):
-    """Validate email/password credentials and trigger an email OTP challenge."""
+@router.post("/login", response_model=Union[OtpChallengeResponse, AuthSessionResponse])
+def login(req: LoginRequest, request: Request, response: Response):
+    """Validate email/password credentials and trigger an email OTP or 2FA challenge (or direct session if OTP disabled)."""
     try:
+        client_ip = _get_client_ip(request)
+        user_agent = request.headers.get("User-Agent", "")
         res = auth_service.login_step1(
             email=req.email,
             password=req.password,
-            client_ip=_get_client_ip(request),
+            client_ip=client_ip,
+            user_agent=user_agent,
         )
+        if not res.get("requires_otp", True):
+            user_dict, raw_session, csrf_token = auth_service.create_session_for_user(
+                user_dict=res["user_dict"],
+                client_ip=client_ip,
+                user_agent=user_agent,
+            )
+            _set_session_cookies(response, raw_session, csrf_token)
+            return AuthSessionResponse(
+                authenticated=True,
+                user=UserProfile(**user_dict),
+                csrf_token=csrf_token,
+                message="Authenticated successfully",
+            )
         return OtpChallengeResponse(**res)
     except AuthError as exc:
         _raise_auth_http_error(exc)
@@ -127,7 +143,11 @@ def resend_otp(req: OtpResendRequest, request: Request):
 def logout(request: Request, response: Response):
     """Invalidate the current session server-side and clear session cookies."""
     raw_session = request.cookies.get(settings.SESSION_COOKIE_NAME)
-    auth_service.revoke_session(raw_session)
+    auth_service.revoke_session(
+        raw_session,
+        client_ip=_get_client_ip(request),
+        user_agent=request.headers.get("User-Agent", ""),
+    )
     _clear_session_cookies(response)
     return {"ok": True, "message": "Signed out successfully"}
 
@@ -148,6 +168,11 @@ def get_me(request: Request):
             id=session["user_id"],
             email=session["email"],
             full_name=session["full_name"],
+            username=session.get("username"),
+            role=session.get("role", "member"),
+            email_verified=bool(session.get("email_verified", 1)),
+            avatar_url=session.get("avatar_url"),
+            timezone=session.get("timezone", "UTC"),
             created_at=session.get("created_at"),
         ),
         csrf_token=session["csrf_token"],
@@ -170,6 +195,11 @@ def get_session_status(request: Request):
             id=session["user_id"],
             email=session["email"],
             full_name=session["full_name"],
+            username=session.get("username"),
+            role=session.get("role", "member"),
+            email_verified=bool(session.get("email_verified", 1)),
+            avatar_url=session.get("avatar_url"),
+            timezone=session.get("timezone", "UTC"),
             created_at=session.get("created_at"),
         ),
         csrf_token=session["csrf_token"],

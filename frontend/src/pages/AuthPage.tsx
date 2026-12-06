@@ -38,6 +38,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [otpExpiresIn, setOtpExpiresIn] = useState(60);
+  const [otpDeliveryMode, setOtpDeliveryMode] = useState<'email' | 'console' | 'authenticator'>('email');
   // UI feedback
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
@@ -155,11 +156,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               password,
             });
 
+      if (!('challenge_token' in res)) {
+        if (res.authenticated && onAuthenticated) {
+          onAuthenticated(res);
+        }
+        return;
+      }
+
       setChallengeToken(res.challenge_token);
       setOtpDigits(['', '', '', '', '', '']);
       setResendCooldown(res.resend_cooldown_seconds);
       setOtpExpiresIn(res.expires_in_seconds);
-      setInfoMessage(res.message);
+      setOtpDeliveryMode(res.delivery_mode || 'email');
+      setInfoMessage(res.message || null);
       setMode('otp');
       window.setTimeout(() => otpInputRefs.current[0]?.focus(), 50);
     } catch (err: unknown) {
@@ -321,11 +330,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           <p className="text-xs text-slate-400 mt-1 font-sans">
             {mode === 'login' && 'Two-step verification protects your workspace and connected Drive.'}
             {mode === 'signup' && 'Create an account to access your document intelligence workspace.'}
-            {mode === 'otp' && (
-              <>
-                We sent a 6-digit code to <span className="text-slate-200 font-medium">{email}</span>
-              </>
-            )}
+            {mode === 'otp' &&
+              (otpDeliveryMode === 'authenticator' ? (
+                <>Enter the 6-digit code from your authenticator app for <span className="text-slate-200 font-medium">{email}</span></>
+              ) : (
+                <>
+                  We sent a 6-digit code to <span className="text-slate-200 font-medium">{email}</span>
+                </>
+              ))}
             {mode === 'reset-password' && 'Enter your email for account recovery assistance.'}
           </p>
         </div>
@@ -352,7 +364,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
                 <span className="flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-violet-400" />
-                  <span>6-digit email code</span>
+                  <span>{otpDeliveryMode === 'authenticator' ? '6-digit authenticator code' : '6-digit email code'}</span>
                 </span>
                 <span className="font-mono">
                   {otpExpiresIn > 0 ? `Expires in ${formatCountdown(otpExpiresIn)}` : 'Code expired'}
@@ -407,17 +419,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 <span>Back to login</span>
               </button>
 
-              <button
-                type="button"
-                disabled={resendCooldown > 0 || isLoading}
-                onClick={handleResendOtp}
-                className="text-violet-400 hover:text-violet-300 disabled:text-slate-500 font-medium flex items-center gap-1.5"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>
-                  {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend code'}
-                </span>
-              </button>
+              {otpDeliveryMode !== 'authenticator' && (
+                <button
+                  type="button"
+                  disabled={resendCooldown > 0 || isLoading}
+                  onClick={handleResendOtp}
+                  className="text-violet-400 hover:text-violet-300 disabled:text-slate-500 font-medium flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend code'}
+                  </span>
+                </button>
+              )}
             </div>
           </form>
         ) : (

@@ -586,3 +586,107 @@ def init_database() -> None:
         logger.info("User data isolation schema (007) initialized successfully.")
     except Exception as e:
         logger.error(f"Failed executing user data isolation migration (007): {e}")
+
+    # Apply user profile, preferences, TOTP 2FA, and account activity migration 008 idempotently
+    try:
+        raw_conn = get_raw_connection()
+        with raw_conn.cursor() as cur:
+            def _has_col_008(tbl: str, col: str) -> bool:
+                cur.execute(
+                    """
+                    SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+                    WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s;
+                    """,
+                    (settings.MYSQL_DATABASE, tbl, col),
+                )
+                return bool(cur.fetchone())
+
+            def _has_idx_008(tbl: str, idx: str) -> bool:
+                cur.execute(
+                    """
+                    SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+                    WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND INDEX_NAME = %s;
+                    """,
+                    (settings.MYSQL_DATABASE, tbl, idx),
+                )
+                return bool(cur.fetchone())
+
+            user_cols_008 = [
+                ("username", "VARCHAR(64) NULL AFTER `full_name`"),
+                ("role", "VARCHAR(32) NOT NULL DEFAULT 'member' AFTER `is_active`"),
+                ("email_verified", "TINYINT(1) NOT NULL DEFAULT 1 AFTER `role`"),
+                ("email_verified_at", "DATETIME NULL AFTER `email_verified`"),
+                ("phone_number", "VARCHAR(32) NULL AFTER `email_verified_at`"),
+                ("date_of_birth", "DATE NULL AFTER `phone_number`"),
+                ("country", "VARCHAR(100) NULL AFTER `date_of_birth`"),
+                ("timezone", "VARCHAR(64) NOT NULL DEFAULT 'UTC' AFTER `country`"),
+                ("bio", "TEXT NULL AFTER `timezone`"),
+                ("avatar_file", "VARCHAR(255) NULL AFTER `avatar_url`"),
+                ("otp_login_enabled", "TINYINT(1) NOT NULL DEFAULT 1 AFTER `avatar_file`"),
+                ("two_factor_enabled", "TINYINT(1) NOT NULL DEFAULT 0 AFTER `otp_login_enabled`"),
+                ("two_factor_secret_enc", "TEXT NULL AFTER `two_factor_enabled`"),
+                ("two_factor_pending_secret_enc", "TEXT NULL AFTER `two_factor_secret_enc`"),
+                ("last_login_at", "DATETIME NULL AFTER `two_factor_pending_secret_enc`"),
+                ("last_login_ip", "VARCHAR(64) NULL AFTER `last_login_at`"),
+                ("last_profile_update_at", "DATETIME NULL AFTER `last_login_ip`"),
+            ]
+            for col_name, col_def in user_cols_008:
+                if not _has_col_008("users", col_name):
+                    cur.execute(f"ALTER TABLE `users` ADD COLUMN `{col_name}` {col_def};")
+
+            if not _has_idx_008("users", "uq_users_username"):
+                cur.execute("ALTER TABLE `users` ADD UNIQUE KEY `uq_users_username` (`username`);")
+
+            if not _has_col_008("sessions", "last_active_at"):
+                cur.execute("ALTER TABLE `sessions` ADD COLUMN `last_active_at` DATETIME NULL AFTER `user_agent`;")
+
+            if not _has_col_008("otp_codes", "target_email"):
+                cur.execute("ALTER TABLE `otp_codes` ADD COLUMN `target_email` VARCHAR(255) NULL AFTER `purpose`;")
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS user_preferences (
+                    user_id BIGINT UNSIGNED PRIMARY KEY,
+                    language VARCHAR(16) NOT NULL DEFAULT 'en',
+                    theme ENUM('light', 'dark', 'system') NOT NULL DEFAULT 'dark',
+                    date_format VARCHAR(32) NOT NULL DEFAULT 'YYYY-MM-DD',
+                    time_format ENUM('12h', '24h') NOT NULL DEFAULT '24h',
+                    timezone VARCHAR(64) NOT NULL DEFAULT 'UTC',
+                    email_notifications TINYINT(1) NOT NULL DEFAULT 1,
+                    security_alerts TINYINT(1) NOT NULL DEFAULT 1,
+                    product_updates TINYINT(1) NOT NULL DEFAULT 0,
+                    default_dashboard_view VARCHAR(32) NOT NULL DEFAULT 'overview',
+                    compact_mode TINYINT(1) NOT NULL DEFAULT 0,
+                    items_per_page SMALLINT UNSIGNED NOT NULL DEFAULT 24,
+                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    CONSTRAINT fk_user_prefs_user FOREIGN KEY (user_id)
+                        REFERENCES users(id) ON DELETE CASCADE
+                ) ENGINE=InnoDB;
+                """
+            )
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS account_activity_logs (
+                    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    user_id BIGINT UNSIGNED NOT NULL,
+                    event_type VARCHAR(64) NOT NULL,
+                    category VARCHAR(32) NOT NULL DEFAULT 'security',
+                    description VARCHAR(512) NOT NULL,
+                    ip_address VARCHAR(64) NULL,
+                    user_agent VARCHAR(512) NULL,
+                    metadata_json JSON NULL,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    KEY idx_activity_user_created (user_id, created_at),
+                    KEY idx_activity_user_cat (user_id, category, created_at),
+                    KEY idx_activity_user_type (user_id, event_type, created_at),
+                    CONSTRAINT fk_activity_user FOREIGN KEY (user_id)
+                        REFERENCES users(id) ON DELETE CASCADE
+                ) ENGINE=InnoDB;
+                """
+            )
+
+        raw_conn.close()
+        logger.info("User profile and account management schema (008) initialized successfully.")
+    except Exception as e:
+        logger.error(f"Failed executing user profile migration (008): {e}")

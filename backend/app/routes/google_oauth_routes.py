@@ -115,9 +115,13 @@ def get_google_connection_status(session: dict = Depends(get_current_user)):
 
 
 @router.post("/disconnect")
-def disconnect_google_account(session: dict = Depends(get_current_user)):
+def disconnect_google_account(request: Request, session: dict = Depends(get_current_user)):
     """Revoke Google OAuth token and delete stored tokens from the database."""
-    disconnected = google_oauth_service.disconnect(session["user_id"])
+    disconnected = google_oauth_service.disconnect(
+        session["user_id"],
+        client_ip=_get_client_ip(request),
+        user_agent=request.headers.get("User-Agent", ""),
+    )
     return {
         "ok": True,
         "disconnected": disconnected,

@@ -15,6 +15,7 @@ import { TimelinePage } from './pages/TimelinePage';
 import { StatusPage } from './pages/StatusPage';
 import { CloudSyncPage } from './pages/CloudSyncPage';
 import { ConnectedAccountsPage } from './pages/ConnectedAccountsPage';
+import { ProfilePage } from './pages/ProfilePage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { AuthPage } from './pages/AuthPage';
 import { OnboardingPage } from './pages/OnboardingPage';
@@ -25,7 +26,8 @@ import { DocumentDetailsDrawer } from './components/DocumentDetailsDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { BrandLoading } from './components/BrandLoading';
 import { api, setUnauthorizedHandler } from './api/client';
-import { AuthSessionResponse, UserProfile } from './types';
+import { AuthSessionResponse, FullUserProfile, UserPreferences, UserProfile } from './types';
+import { applyThemePreference, getInitialStoredTheme } from './utils/preferences';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -51,6 +53,7 @@ type TabId =
   | 'status'
   | 'sync'
   | 'connected-accounts'
+  | 'profile'
   | 'analytics'
   | 'login'
   | 'signup'
@@ -74,6 +77,7 @@ const VALID_TABS: Record<string, TabId> = {
   status: 'status',
   sync: 'sync',
   'connected-accounts': 'connected-accounts',
+  profile: 'profile',
   analytics: 'analytics',
   login: 'login',
   signup: 'signup',
@@ -242,17 +246,62 @@ const MainApplication: React.FC = () => {
     enabled: isAuthenticated,
   });
 
-  const handleAuthenticated = (session: AuthSessionResponse) => {
+  const { data: userPreferences } = useQuery<UserPreferences>({
+    queryKey: ['userPreferences'],
+    queryFn: () => api.getUserPreferences(),
+    enabled: isAuthenticated,
+  });
+
+  // Apply initial theme immediately and sync whenever DB preferences load/change
+  useEffect(() => {
+    if (userPreferences) {
+      applyThemePreference(userPreferences.theme, userPreferences.compact_mode);
+    } else {
+      applyThemePreference(getInitialStoredTheme());
+    }
+  }, [userPreferences]);
+
+  const handleAuthenticated = async (session: AuthSessionResponse) => {
     setCurrentUser(session.user);
     setAuthStatus('authenticated');
     queryClient.invalidateQueries();
+    let defaultView: string = 'overview';
+    try {
+      const prefs = await api.getUserPreferences();
+      queryClient.setQueryData(['userPreferences'], prefs);
+      applyThemePreference(prefs.theme, prefs.compact_mode);
+      defaultView = prefs.default_dashboard_view || 'overview';
+    } catch {
+      // fallback to overview
+    }
     const nextPath = getSafeNextPath();
     if (nextPath) {
       window.history.pushState({}, '', nextPath);
       setActiveTabState(getTabFromPath());
     } else {
-      setActiveTab('overview');
+      setActiveTab(defaultView);
     }
+  };
+
+  const handleUserProfileSynced = (full: FullUserProfile) => {
+    setCurrentUser({
+      id: full.id,
+      email: full.email,
+      full_name: full.full_name,
+      username: full.username,
+      role: full.role,
+      email_verified: full.email_verified,
+      avatar_url: full.avatar_url,
+      timezone: full.timezone,
+      created_at: full.created_at,
+    });
+  };
+
+  const handleSignedOutLocally = () => {
+    setCurrentUser(null);
+    setAuthStatus('unauthenticated');
+    queryClient.clear();
+    setActiveTab('login');
   };
 
   const handleLogout = async () => {
@@ -419,6 +468,13 @@ const MainApplication: React.FC = () => {
 
         {activeTab === 'connected-accounts' && (
           <ConnectedAccountsPage />
+        )}
+
+        {activeTab === 'profile' && (
+          <ProfilePage
+            onUserProfileSynced={handleUserProfileSynced}
+            onSignedOut={handleSignedOutLocally}
+          />
         )}
 
         {activeTab === 'analytics' && (

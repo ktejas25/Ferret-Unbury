@@ -10,15 +10,19 @@ import pymysql
 from app.config import settings
 from app.core.crypto import (
     constant_time_equals,
+    decrypt_token,
     generate_otp_code,
+    get_encryption_key_with_fallback,
     hash_otp,
     hash_password,
     hash_token,
     verify_dummy_password,
     verify_password,
+    verify_totp_code,
 )
 from app.core.rate_limiter import rate_limiter
 from app.db.connection import get_raw_connection
+from app.services.activity_service import activity_service
 from app.services.email_service import EmailDeliveryError, email_service
 
 logger = logging.getLogger("file_archaeologist.auth")
@@ -115,7 +119,13 @@ class AuthService:
             pending_signup_id=pending_signup_id,
         )
 
-    def login_step1(self, email: str, password: str, client_ip: str = "unknown") -> Dict[str, Any]:
+    def login_step1(
+        self,
+        email: str,
+        password: str,
+        client_ip: str = "unknown",
+        user_agent: str = "",
+    ) -> Dict[str, Any]:
         cleaned_email = normalize_email(email)
 
         ok_ip, retry_ip = rate_limiter.check_and_record("login_ip", client_ip, limit=15, window_seconds=900)
@@ -135,7 +145,11 @@ class AuthService:
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, email, full_name, password_hash, is_active FROM users WHERE email = %s LIMIT 1",
+                    """
+                    SELECT id, email, full_name, username, role, email_verified, avatar_url,
+                           password_hash, is_active, otp_login_enabled, two_factor_enabled, created_at
+                    FROM users WHERE email = %s LIMIT 1
+                    """,
                     (cleaned_email,),
                 )
                 user = cur.fetchone()
@@ -147,15 +161,81 @@ class AuthService:
             raise AuthError("Invalid email or password", status_code=401)
 
         if not verify_password(password, user["password_hash"]):
+            activity_service.record(
+                user_id=user["id"],
+                event_type="login_failed",
+                category="auth",
+                description="Failed login attempt (incorrect password)",
+                ip_address=client_ip,
+                user_agent=user_agent,
+            )
             raise AuthError("Invalid email or password", status_code=401)
 
-        # Password verified — issue OTP challenge without creating a full session yet.
-        return self._issue_otp(
-            purpose="login",
-            email=user["email"],
-            full_name=user["full_name"],
-            user_id=user["id"],
-        )
+        otp_enabled = bool(user.get("otp_login_enabled", 1))
+        two_fa_enabled = bool(user.get("two_factor_enabled", 0))
+
+        if otp_enabled:
+            # Password verified — issue Email OTP challenge without creating a full session yet.
+            return self._issue_otp(
+                purpose="login",
+                email=user["email"],
+                full_name=user["full_name"],
+                user_id=user["id"],
+            )
+
+        if two_fa_enabled:
+            # Password verified — issue TOTP authenticator challenge
+            return self._issue_totp_challenge(user_id=user["id"], email=user["email"])
+
+        # Direct login when user explicitly disabled Email OTP and has no 2FA
+        user_dict = {
+            "id": user["id"],
+            "email": user["email"],
+            "full_name": user["full_name"],
+            "username": user.get("username"),
+            "role": user.get("role", "member"),
+            "email_verified": bool(user.get("email_verified", 1)),
+            "avatar_url": user.get("avatar_url"),
+            "created_at": user.get("created_at"),
+        }
+        return {"requires_otp": False, "user_dict": user_dict}
+
+    def _issue_totp_challenge(self, user_id: int, email: str) -> Dict[str, Any]:
+        """Issue a short-lived TOTP verification challenge for authenticator-app 2FA."""
+        now = utc_now_naive()
+        expires_at = now + timedelta(minutes=5)
+        challenge_token = secrets.token_urlsafe(32)
+        challenge_token_hash = hash_token(challenge_token)
+        placeholder_hash = hash_token(secrets.token_urlsafe(16))
+
+        conn = get_raw_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE otp_codes SET is_used = 1, used_at = %s WHERE user_id = %s AND purpose = 'totp_login' AND is_used = 0",
+                    (now, user_id),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO otp_codes
+                    (user_id, pending_signup_id, purpose, code_hash, challenge_token_hash, expires_at, attempt_count, max_attempts, is_used, created_at)
+                    VALUES (%s, NULL, 'totp_login', %s, %s, %s, 0, %s, 0, %s)
+                    """,
+                    (user_id, placeholder_hash, challenge_token_hash, expires_at, settings.OTP_MAX_ATTEMPTS, now),
+                )
+        finally:
+            conn.close()
+
+        return {
+            "ok": True,
+            "requires_otp": True,
+            "challenge_token": challenge_token,
+            "email": email,
+            "expires_in_seconds": 300,
+            "resend_cooldown_seconds": 0,
+            "delivery_mode": "authenticator",
+            "message": "Enter the 6-digit code from your authenticator app.",
+        }
 
     def _issue_otp(
         self,
@@ -249,18 +329,22 @@ class AuthService:
         now = utc_now_naive()
 
         conn = get_raw_connection()
+        is_signup_flow = False
         try:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     SELECT o.id, o.user_id, o.pending_signup_id, o.purpose, o.code_hash, o.expires_at,
                            o.attempt_count, o.max_attempts, o.is_used,
-                           u.email AS u_email, u.full_name AS u_full_name, u.is_active AS u_is_active, u.created_at AS u_created_at,
+                           u.email AS u_email, u.full_name AS u_full_name, u.username AS u_username,
+                           u.role AS u_role, u.email_verified AS u_email_verified, u.avatar_url AS u_avatar_url,
+                           u.two_factor_secret_enc AS u_two_factor_secret_enc,
+                           u.is_active AS u_is_active, u.created_at AS u_created_at,
                            p.email AS p_email, p.full_name AS p_full_name, p.password_hash AS p_password_hash, p.expires_at AS p_expires_at
                     FROM otp_codes o
                     LEFT JOIN users u ON u.id = o.user_id
                     LEFT JOIN pending_signups p ON p.id = o.pending_signup_id
-                    WHERE o.challenge_token_hash = %s AND o.purpose IN ('login', 'signup')
+                    WHERE o.challenge_token_hash = %s AND o.purpose IN ('login', 'signup', 'totp_login')
                     LIMIT 1
                     """,
                     (challenge_hash,),
@@ -271,7 +355,7 @@ class AuthService:
                     raise AuthError("Invalid or expired verification challenge", status_code=400)
 
                 purpose = otp_row["purpose"]
-                if purpose == "login":
+                if purpose in ("login", "totp_login"):
                     if not otp_row.get("user_id") or not otp_row.get("u_is_active"):
                         raise AuthError("Invalid or expired verification challenge", status_code=400)
                     acct_key = str(otp_row["user_id"])
@@ -309,9 +393,27 @@ class AuthService:
                 if cur.rowcount != 1:
                     raise AuthError("Verification code is no longer valid. Please request a new one.", status_code=400)
 
-                expected_hash = hash_otp(cleaned_code, challenge_token.strip())
-                if not constant_time_equals(expected_hash, otp_row["code_hash"]):
+                if purpose == "totp_login":
+                    secret_enc = otp_row.get("u_two_factor_secret_enc")
+                    if not secret_enc:
+                        raise AuthError("Two-factor authentication is not configured for this account.", status_code=400)
+                    secret_plain = decrypt_token(secret_enc, key=get_encryption_key_with_fallback("profile"))
+                    code_ok = verify_totp_code(secret_plain, cleaned_code)
+                else:
+                    expected_hash = hash_otp(cleaned_code, challenge_token.strip())
+                    code_ok = constant_time_equals(expected_hash, otp_row["code_hash"])
+
+                if not code_ok:
                     remaining = max(0, otp_row["max_attempts"] - (otp_row["attempt_count"] + 1))
+                    if purpose in ("login", "totp_login") and otp_row.get("user_id"):
+                        activity_service.record(
+                            user_id=otp_row["user_id"],
+                            event_type="login_failed",
+                            category="auth",
+                            description="Failed verification code attempt during sign-in",
+                            ip_address=client_ip,
+                            user_agent=user_agent,
+                        )
                     if remaining == 0:
                         raise AuthError("Incorrect verification code. Maximum attempts reached; please request a new code.", status_code=429)
                     raise AuthError(f"Invalid verification code. {remaining} attempt(s) remaining.", status_code=400)
@@ -324,14 +426,19 @@ class AuthService:
                 if cur.rowcount != 1:
                     raise AuthError("This verification code has already been used.", status_code=400)
 
-                if purpose == "login":
+                if purpose in ("login", "totp_login"):
                     user_dict = {
                         "id": otp_row["user_id"],
                         "email": otp_row["u_email"],
                         "full_name": otp_row["u_full_name"],
+                        "username": otp_row.get("u_username"),
+                        "role": otp_row.get("u_role", "member"),
+                        "email_verified": bool(otp_row.get("u_email_verified", 1)),
+                        "avatar_url": otp_row.get("u_avatar_url"),
                         "created_at": otp_row["u_created_at"],
                     }
                 else:
+                    is_signup_flow = True
                     # Only create the user record after the signup OTP has been confirmed.
                     cur.execute("SELECT id FROM users WHERE email = %s LIMIT 1", (otp_row["p_email"],))
                     if cur.fetchone():
@@ -341,25 +448,40 @@ class AuthService:
                     try:
                         cur.execute(
                             """
-                            INSERT INTO users (email, full_name, password_hash, auth_provider, is_active, created_at, updated_at)
-                            VALUES (%s, %s, %s, 'local', 1, %s, %s)
+                            INSERT INTO users (email, full_name, password_hash, auth_provider, email_verified, email_verified_at, is_active, created_at, updated_at)
+                            VALUES (%s, %s, %s, 'local', 1, %s, 1, %s, %s)
                             """,
-                            (otp_row["p_email"], otp_row["p_full_name"], otp_row["p_password_hash"], now, now),
+                            (otp_row["p_email"], otp_row["p_full_name"], otp_row["p_password_hash"], now, now, now),
                         )
                     except pymysql.err.IntegrityError:
                         cur.execute("DELETE FROM pending_signups WHERE id = %s", (otp_row["pending_signup_id"],))
                         raise AuthError("An account with this email already exists", status_code=409)
 
                     new_user_id = cur.lastrowid
+                    cur.execute("INSERT IGNORE INTO user_preferences (user_id) VALUES (%s)", (new_user_id,))
                     cur.execute("DELETE FROM pending_signups WHERE id = %s", (otp_row["pending_signup_id"],))
                     user_dict = {
                         "id": new_user_id,
                         "email": otp_row["p_email"],
                         "full_name": otp_row["p_full_name"],
+                        "username": None,
+                        "role": "member",
+                        "email_verified": True,
+                        "avatar_url": None,
                         "created_at": now,
                     }
         finally:
             conn.close()
+
+        if is_signup_flow:
+            activity_service.record(
+                user_id=user_dict["id"],
+                event_type="signup",
+                category="auth",
+                description="Account created and email verified",
+                ip_address=client_ip,
+                user_agent=user_agent,
+            )
 
         return self.create_session_for_user(
             user_dict=user_dict,
@@ -379,27 +501,60 @@ class AuthService:
         session_token_hash = hash_token(raw_session_token)
         csrf_token = secrets.token_urlsafe(32)
         session_expires = now + timedelta(hours=settings.SESSION_TTL_HOURS)
+        clean_ip = (client_ip or "")[:64]
 
+        send_alert = False
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO sessions (user_id, session_token_hash, csrf_token, ip_address, user_agent, expires_at, created_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO sessions (user_id, session_token_hash, csrf_token, ip_address, user_agent, last_active_at, expires_at, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         user_dict["id"],
                         session_token_hash,
                         csrf_token,
-                        (client_ip or "")[:64],
+                        clean_ip,
                         (user_agent or "")[:512],
+                        now,
                         session_expires,
                         now,
                     ),
                 )
+                cur.execute(
+                    "UPDATE users SET last_login_at = %s, last_login_ip = %s WHERE id = %s",
+                    (now, clean_ip or None, user_dict["id"]),
+                )
+                cur.execute("SELECT security_alerts FROM user_preferences WHERE user_id = %s LIMIT 1", (user_dict["id"],))
+                pref = cur.fetchone()
+                send_alert = bool(pref.get("security_alerts")) if pref else False
         finally:
             conn.close()
+
+        activity_service.record(
+            user_id=user_dict["id"],
+            event_type="login_success",
+            category="auth",
+            description="Signed in to account",
+            ip_address=clean_ip,
+            user_agent=user_agent,
+        )
+
+        # Best-effort security alert email if SMTP is configured and user opted in
+        if send_alert and settings.SMTP_HOST and settings.SMTP_PASSWORD and user_dict.get("email"):
+            try:
+                from app.services.activity_service import parse_user_agent_summary
+
+                email_service.send_security_alert_email(
+                    to_email=user_dict["email"],
+                    login_time=now.strftime("%Y-%m-%d %H:%M UTC"),
+                    device_info=parse_user_agent_summary(user_agent),
+                    full_name=user_dict.get("full_name", ""),
+                )
+            except Exception as exc:
+                logger.debug("Security alert email skipped: %s", exc)
 
         return user_dict, raw_session_token, csrf_token
 
@@ -427,7 +582,10 @@ class AuthService:
             with conn.cursor() as cur:
                 # 1. Match by Google subject ID first
                 cur.execute(
-                    "SELECT id, email, full_name, is_active, created_at FROM users WHERE google_sub = %s LIMIT 1",
+                    """
+                    SELECT id, email, full_name, username, role, email_verified, avatar_url, is_active, created_at
+                    FROM users WHERE google_sub = %s LIMIT 1
+                    """,
                     (google_sub,),
                 )
                 user = cur.fetchone()
@@ -435,7 +593,10 @@ class AuthService:
                 if not user:
                     # 2. Match existing account by verified email and link google_sub
                     cur.execute(
-                        "SELECT id, email, full_name, is_active, created_at, auth_provider FROM users WHERE email = %s LIMIT 1",
+                        """
+                        SELECT id, email, full_name, username, role, email_verified, avatar_url, is_active, created_at, auth_provider
+                        FROM users WHERE email = %s LIMIT 1
+                        """,
                         (cleaned_email,),
                     )
                     existing = cur.fetchone()
@@ -447,26 +608,37 @@ class AuthService:
                         cur.execute(
                             """
                             UPDATE users
-                            SET google_sub = %s, auth_provider = %s, avatar_url = COALESCE(%s, avatar_url), updated_at = %s
+                            SET google_sub = %s, auth_provider = %s, email_verified = 1,
+                                email_verified_at = COALESCE(email_verified_at, %s),
+                                avatar_url = COALESCE(avatar_url, %s), updated_at = %s
                             WHERE id = %s
                             """,
-                            (google_sub, new_provider[:32], avatar_url, now, existing["id"]),
+                            (google_sub, new_provider[:32], now, avatar_url, now, existing["id"]),
                         )
+                        cur.execute("INSERT IGNORE INTO user_preferences (user_id) VALUES (%s)", (existing["id"],))
                         user = existing
+                        if not user.get("avatar_url"):
+                            user["avatar_url"] = avatar_url
                     else:
                         # 3. Create new Google-authenticated user
                         cur.execute(
                             """
                             INSERT INTO users
-                            (email, full_name, password_hash, google_sub, auth_provider, avatar_url, is_active, created_at, updated_at)
-                            VALUES (%s, %s, NULL, %s, 'google', %s, 1, %s, %s)
+                            (email, full_name, password_hash, google_sub, auth_provider, email_verified, email_verified_at, avatar_url, is_active, created_at, updated_at)
+                            VALUES (%s, %s, NULL, %s, 'google', 1, %s, %s, 1, %s, %s)
                             """,
-                            (cleaned_email, cleaned_name, google_sub, avatar_url, now, now),
+                            (cleaned_email, cleaned_name, google_sub, now, avatar_url, now, now),
                         )
+                        new_uid = cur.lastrowid
+                        cur.execute("INSERT IGNORE INTO user_preferences (user_id) VALUES (%s)", (new_uid,))
                         user = {
-                            "id": cur.lastrowid,
+                            "id": new_uid,
                             "email": cleaned_email,
                             "full_name": cleaned_name,
+                            "username": None,
+                            "role": "member",
+                            "email_verified": 1,
+                            "avatar_url": avatar_url,
                             "is_active": 1,
                             "created_at": now,
                         }
@@ -479,6 +651,10 @@ class AuthService:
             "id": user["id"],
             "email": user["email"],
             "full_name": user["full_name"],
+            "username": user.get("username"),
+            "role": user.get("role", "member"),
+            "email_verified": bool(user.get("email_verified", 1)),
+            "avatar_url": user.get("avatar_url"),
             "created_at": user.get("created_at"),
         }
 
@@ -590,8 +766,9 @@ class AuthService:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT s.id AS session_id, s.user_id, s.csrf_token, s.expires_at,
-                           u.email, u.full_name, u.is_active, u.created_at
+                    SELECT s.id AS session_id, s.user_id, s.csrf_token, s.expires_at, s.last_active_at,
+                           u.email, u.full_name, u.username, u.role, u.email_verified,
+                           u.avatar_url, u.timezone, u.is_active, u.created_at
                     FROM sessions s
                     JOIN users u ON u.id = s.user_id
                     WHERE s.session_token_hash = %s
@@ -602,24 +779,55 @@ class AuthService:
                     """,
                     (token_hash, now),
                 )
-                return cur.fetchone()
+                row = cur.fetchone()
+                if row:
+                    last_active = row.get("last_active_at")
+                    if last_active is None or (now - last_active).total_seconds() >= 60:
+                        cur.execute(
+                            "UPDATE sessions SET last_active_at = %s WHERE id = %s",
+                            (now, row["session_id"]),
+                        )
+                return row
         finally:
             conn.close()
 
-    def revoke_session(self, raw_session_token: Optional[str]) -> None:
+    def revoke_session(
+        self,
+        raw_session_token: Optional[str],
+        client_ip: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> None:
         if not raw_session_token:
             return
         token_hash = hash_token(raw_session_token)
         now = utc_now_naive()
+        revoked_user_id: Optional[int] = None
         conn = get_raw_connection()
         try:
             with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT user_id FROM sessions WHERE session_token_hash = %s AND revoked_at IS NULL LIMIT 1",
+                    (token_hash,),
+                )
+                row = cur.fetchone()
+                if row:
+                    revoked_user_id = row["user_id"]
                 cur.execute(
                     "UPDATE sessions SET revoked_at = %s WHERE session_token_hash = %s AND revoked_at IS NULL",
                     (now, token_hash),
                 )
         finally:
             conn.close()
+
+        if revoked_user_id:
+            activity_service.record(
+                user_id=revoked_user_id,
+                event_type="logout",
+                category="auth",
+                description="Signed out of current session",
+                ip_address=client_ip,
+                user_agent=user_agent,
+            )
 
 
 auth_service = AuthService()

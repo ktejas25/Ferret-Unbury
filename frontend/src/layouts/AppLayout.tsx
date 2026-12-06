@@ -1,16 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Logo } from '../components/Logo';
+import { UserAvatar } from '../components/UserAvatar';
 import {
   Compass, Search, Activity, Files, Star, Bookmark, Copy,
   Sparkles, Network, GitCompare, Calendar, FolderGit2, Cloud,
   BarChart3, Settings, ShieldCheck, Database, Cpu, Menu, X,
-  ChevronLeft, ChevronRight, Link2, LogOut, User
+  ChevronLeft, ChevronRight, Link2, LogOut, User, ChevronDown,
+  Sliders, UserCircle2
 } from 'lucide-react';
 import { HealthStatus, SyncStats, UserProfile } from '../types';
 
 interface AppLayoutProps {
   currentTab: string;
-  onSelectTab: (tab: string) => void;
+  onSelectTab: (tab: string, searchParams?: string) => void;
   onOpenSettings: () => void;
   onOpenCommandPalette: () => void;
   onLogout?: () => void;
@@ -35,17 +37,29 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Close mobile drawer on escape
+  // Close mobile drawer and profile menu on escape / outside click
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && mobileOpen) {
-        setMobileOpen(false);
+      if (e.key === 'Escape') {
+        if (mobileOpen) setMobileOpen(false);
+        if (profileMenuOpen) setProfileMenuOpen(false);
+      }
+    };
+    const handleClickOutside = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [mobileOpen]);
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [mobileOpen, profileMenuOpen]);
 
   const navGroups = React.useMemo(() => [
     {
@@ -97,6 +111,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           icon: Link2,
           description: 'Google Drive OAuth & storage quota',
         },
+        {
+          id: 'profile',
+          label: 'Profile & Account',
+          icon: UserCircle2,
+          description: 'Personal details, security & preferences',
+        },
         { id: 'analytics', label: 'Analytics & Diagnostics', icon: BarChart3, description: 'Hardware & deep health telemetry' },
       ],
     },
@@ -110,9 +130,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     return { id: currentTab, label: 'Overview', icon: Compass, description: 'Dashboard', group: 'Discover' };
   }, [currentTab, navGroups]);
 
-  const handleNavClick = (id: string) => {
-    onSelectTab(id);
+  const handleNavClick = (id: string, searchParams?: string) => {
+    onSelectTab(id, searchParams);
     setMobileOpen(false);
+    setProfileMenuOpen(false);
   };
 
   const isHealthy = health?.status === 'healthy';
@@ -416,17 +437,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             </div>
           </div>
 
-          {/* Right: User Account, Sign Out & Telemetry Pill */}
+          {/* Right: Sync Pill & Interactive User Avatar Profile Menu */}
           <div className="flex items-center gap-2.5 shrink-0">
-            {user && (
-              <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300">
-                <User className="w-3.5 h-3.5 text-violet-400" />
-                <span className="max-w-[160px] truncate">{user.email}</span>
-              </div>
-            )}
-
             {/* Sync / Environment Mode Status Badge */}
-            <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 border border-slate-800 text-[11px] font-mono text-slate-400 shadow-sm">
+            <div className="hidden md:flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/90 border border-slate-800 text-[11px] font-mono text-slate-400 shadow-sm">
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
                   syncStats?.is_connected ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]' : 'bg-indigo-400 shadow-[0_0_6px_rgba(129,140,248,0.6)]'
@@ -435,15 +449,123 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               <span>{syncStats?.is_connected ? 'Cloud Synced' : 'Desktop Mode'}</span>
             </div>
 
-            {onLogout && (
-              <button
-                onClick={onLogout}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 hover:bg-rose-950/50 border border-slate-800 hover:border-rose-700/60 text-[11px] text-slate-300 hover:text-rose-200 transition"
-                title="Sign out"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Sign Out</span>
-              </button>
+            {user && (
+              <div className="relative" ref={profileMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setProfileMenuOpen((prev) => !prev)}
+                  aria-haspopup="menu"
+                  aria-expanded={profileMenuOpen}
+                  aria-label="Open user profile menu"
+                  className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 hover:border-violet-500/40 text-xs text-slate-200 transition shadow-sm"
+                >
+                  <UserAvatar
+                    fullName={user.full_name}
+                    email={user.email}
+                    avatarUrl={user.avatar_url}
+                    size="xs"
+                  />
+                  <span className="hidden sm:inline max-w-[140px] truncate font-medium">
+                    {user.full_name || user.email}
+                  </span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${profileMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {profileMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-64 rounded-2xl bg-slate-900 border border-slate-800 shadow-2xl shadow-black/60 py-2 z-50 animate-fade-in"
+                  >
+                    <div className="px-4 py-2.5 border-b border-slate-800/80 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-100 truncate">{user.full_name}</span>
+                        {user.role && (
+                          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                            {user.role}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 truncate">
+                        {user.username ? `@${user.username} • ` : ''}{user.email}
+                      </p>
+                    </div>
+
+                    <div className="py-1.5 text-xs">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleNavClick('profile')}
+                        className="w-full px-4 py-2 text-left text-slate-200 hover:bg-slate-800/70 flex items-center gap-2.5"
+                      >
+                        <UserCircle2 className="w-4 h-4 text-violet-400" />
+                        <span>Profile Overview</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleNavClick('profile', '?section=personal')}
+                        className="w-full px-4 py-2 text-left text-slate-200 hover:bg-slate-800/70 flex items-center gap-2.5"
+                      >
+                        <User className="w-4 h-4 text-slate-400" />
+                        <span>Personal Information</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleNavClick('profile', '?section=security')}
+                        className="w-full px-4 py-2 text-left text-slate-200 hover:bg-slate-800/70 flex items-center gap-2.5"
+                      >
+                        <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                        <span>Account Security</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleNavClick('profile', '?section=connected')}
+                        className="w-full px-4 py-2 text-left text-slate-200 hover:bg-slate-800/70 flex items-center gap-2.5"
+                      >
+                        <Link2 className="w-4 h-4 text-indigo-400" />
+                        <span>Connected Accounts</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleNavClick('profile', '?section=preferences')}
+                        className="w-full px-4 py-2 text-left text-slate-200 hover:bg-slate-800/70 flex items-center gap-2.5"
+                      >
+                        <Sliders className="w-4 h-4 text-cyan-400" />
+                        <span>Preferences</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleNavClick('profile', '?section=activity')}
+                        className="w-full px-4 py-2 text-left text-slate-200 hover:bg-slate-800/70 flex items-center gap-2.5"
+                      >
+                        <Activity className="w-4 h-4 text-amber-400" />
+                        <span>Account Activity</span>
+                      </button>
+                    </div>
+
+                    {onLogout && (
+                      <div className="pt-1.5 border-t border-slate-800/80">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            onLogout();
+                          }}
+                          className="w-full px-4 py-2 text-left text-xs text-rose-300 hover:bg-rose-950/50 flex items-center gap-2.5"
+                        >
+                          <LogOut className="w-4 h-4" />
+                          <span>Sign Out</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </header>

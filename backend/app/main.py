@@ -17,7 +17,7 @@ from app.core.worker import indexing_worker
 from app.routes import (
     search_router, index_router, history_router, system_router, sync_router,
     document_router, collection_router, assistant_router, discovery_router, analytics_router,
-    auth_router, google_oauth_router, google_drive_router
+    auth_router, google_oauth_router, google_drive_router, profile_router
 )
 
 logging.basicConfig(
@@ -94,6 +94,7 @@ app.add_middleware(
 
 # Include API Routers
 app.include_router(auth_router)
+app.include_router(profile_router)
 app.include_router(google_oauth_router)
 app.include_router(google_drive_router)
 app.include_router(search_router)

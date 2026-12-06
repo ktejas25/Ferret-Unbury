@@ -4,7 +4,10 @@ import hashlib
 import hmac
 import os
 import secrets
+import struct
+import time
 from typing import Optional, Tuple
+from urllib.parse import quote
 
 import bcrypt
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -127,3 +130,51 @@ def generate_pkce_pair() -> Tuple[str, str]:
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
     return verifier, challenge
+
+
+def get_encryption_key_with_fallback(purpose: str = "profile") -> str:
+    """Return configured TOKEN_ENCRYPTION_KEY or derive a 32-byte key from SESSION_SECRET."""
+    if settings.TOKEN_ENCRYPTION_KEY:
+        return settings.TOKEN_ENCRYPTION_KEY
+    digest = hashlib.sha256(f"{purpose}:{settings.SESSION_SECRET}".encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii")
+
+
+def generate_totp_secret() -> str:
+    """Generate a random 160-bit Base32 secret suitable for RFC 6238 authenticator apps."""
+    return base64.b32encode(os.urandom(20)).decode("ascii").rstrip("=")
+
+
+def build_totp_uri(secret: str, account_email: str, issuer: str = "Ferret-Unbury") -> str:
+    """Construct an otpauth://totp URI for authenticator app provisioning."""
+    label = quote(f"{issuer}:{account_email}", safe=":")
+    enc_issuer = quote(issuer, safe="")
+    return f"otpauth://totp/{label}?secret={secret}&issuer={enc_issuer}&algorithm=SHA1&digits=6&period=30"
+
+
+def generate_totp_code(secret: str, for_time: Optional[int] = None, interval: int = 30) -> str:
+    """Compute a 6-digit RFC 6238 TOTP code for the given Base32 secret."""
+    normalized = (secret or "").strip().upper().replace(" ", "")
+    padded = normalized + "=" * (-len(normalized) % 8)
+    key = base64.b32decode(padded, casefold=True)
+    ts = int(time.time()) if for_time is None else int(for_time)
+    counter = ts // interval
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
+    return f"{code_int % 1_000_000:06d}"
+
+
+def verify_totp_code(secret: str, code: str, window: int = 1, interval: int = 30, for_time: Optional[int] = None) -> bool:
+    """Verify a 6-digit TOTP code in constant time allowing +/- `window` time steps."""
+    cleaned = (code or "").strip()
+    if len(cleaned) != 6 or not cleaned.isdigit():
+        return False
+    ts = int(time.time()) if for_time is None else int(for_time)
+    matched = False
+    for step in range(-window, window + 1):
+        expected = generate_totp_code(secret, for_time=ts + step * interval, interval=interval)
+        if constant_time_equals(cleaned, expected):
+            matched = True
+    return matched

@@ -16,6 +16,12 @@ import {
   DriveUploadResponse,
   DriveUploadAuditItem,
   DriveClientConfig,
+  FullUserProfile,
+  UsernameAvailabilityResponse,
+  TwoFactorSetupResponse,
+  SessionListResponse,
+  UserPreferences,
+  AccountActivityResponse,
 } from '../types';
 
 const BASE_URL = '/api';
@@ -102,6 +108,44 @@ async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
     throw new Error(`Unexpected non-JSON response from ${BASE_URL}${url} (HTTP ${res.status}). Ensure the backend server is restarted and up to date.`);
+  }
+
+  return res.json();
+}
+
+async function fetchMultipart<T>(url: string, formData: FormData): Promise<T> {
+  const headers: Record<string, string> = {};
+  const csrf = getCsrfToken();
+  if (csrf) {
+    headers['X-CSRF-Token'] = csrf;
+  }
+
+  const res = await fetch(`${BASE_URL}${url}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: formData,
+  });
+
+  if (!res.ok) {
+    if (res.status === 401 && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+    let errorMsg = `HTTP Error ${res.status}`;
+    try {
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const errorData = await res.json();
+        if (errorData.detail) {
+          errorMsg = typeof errorData.detail === 'string' ? errorData.detail : JSON.stringify(errorData.detail);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    const err = new Error(errorMsg) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
 
   return res.json();
@@ -546,11 +590,15 @@ export const api = {
     });
   },
 
-  login: (params: { email: string; password: string }): Promise<OtpChallengeResponse> => {
-    return fetchJson<OtpChallengeResponse>('/auth/login', {
+  login: async (params: { email: string; password: string }): Promise<OtpChallengeResponse | AuthSessionResponse> => {
+    const res = await fetchJson<OtpChallengeResponse | AuthSessionResponse>('/auth/login', {
       method: 'POST',
       body: JSON.stringify(params),
     });
+    if ('authenticated' in res && res.authenticated && res.csrf_token) {
+      setCsrfToken(res.csrf_token);
+    }
+    return res;
   },
 
   verifyOtp: async (params: { challenge_token: string; code: string }): Promise<AuthSessionResponse> => {
@@ -653,5 +701,158 @@ export const api = {
 
   getDriveUploadHistory: (limit: number = 50): Promise<DriveUploadAuditItem[]> => {
     return fetchJson<DriveUploadAuditItem[]>(`/drive/uploads?limit=${limit}`);
+  },
+
+  // User Profile & Account Management
+  getProfile: (): Promise<FullUserProfile> => {
+    return fetchJson<FullUserProfile>('/profile');
+  },
+
+  updatePersonalInfo: (params: {
+    full_name: string;
+    username?: string | null;
+    phone_number?: string | null;
+    date_of_birth?: string | null;
+    country?: string | null;
+    timezone: string;
+    bio?: string | null;
+  }): Promise<FullUserProfile> => {
+    return fetchJson<FullUserProfile>('/profile/personal', {
+      method: 'PUT',
+      body: JSON.stringify(params),
+    });
+  },
+
+  checkUsernameAvailable: (username: string): Promise<UsernameAvailabilityResponse> => {
+    return fetchJson<UsernameAvailabilityResponse>(
+      `/profile/username-available?username=${encodeURIComponent(username)}`
+    );
+  },
+
+  uploadAvatar: (file: File): Promise<FullUserProfile> => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return fetchMultipart<FullUserProfile>('/profile/avatar', fd);
+  },
+
+  removeAvatar: (): Promise<FullUserProfile> => {
+    return fetchJson<FullUserProfile>('/profile/avatar', {
+      method: 'DELETE',
+    });
+  },
+
+  requestEmailChange: (params: { new_email: string; current_password?: string }): Promise<OtpChallengeResponse> => {
+    return fetchJson<OtpChallengeResponse>('/profile/email/request-change', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  resendEmailChangeOtp: (challenge_token: string): Promise<OtpChallengeResponse> => {
+    return fetchJson<OtpChallengeResponse>('/profile/email/resend-otp', {
+      method: 'POST',
+      body: JSON.stringify({ challenge_token }),
+    });
+  },
+
+  confirmEmailChange: (params: { challenge_token: string; code: string }): Promise<FullUserProfile> => {
+    return fetchJson<FullUserProfile>('/profile/email/confirm-change', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  changePassword: (params: {
+    current_password?: string;
+    new_password: string;
+    confirm_password: string;
+    revoke_other_sessions?: boolean;
+  }): Promise<{ ok: boolean; revoked_other_sessions: number; message: string }> => {
+    return fetchJson<{ ok: boolean; revoked_other_sessions: number; message: string }>('/profile/password/change', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  updateOtpSettings: (params: {
+    otp_login_enabled: boolean;
+    current_password?: string;
+  }): Promise<FullUserProfile> => {
+    return fetchJson<FullUserProfile>('/profile/security/otp-settings', {
+      method: 'PATCH',
+      body: JSON.stringify(params),
+    });
+  },
+
+  setupTwoFactor: (): Promise<TwoFactorSetupResponse> => {
+    return fetchJson<TwoFactorSetupResponse>('/profile/security/2fa/setup', {
+      method: 'POST',
+    });
+  },
+
+  verifyTwoFactor: (code: string): Promise<FullUserProfile> => {
+    return fetchJson<FullUserProfile>('/profile/security/2fa/verify', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+  },
+
+  disableTwoFactor: (params: { current_password?: string; code?: string }): Promise<FullUserProfile> => {
+    return fetchJson<FullUserProfile>('/profile/security/2fa/disable', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  getSessions: (): Promise<SessionListResponse> => {
+    return fetchJson<SessionListResponse>('/profile/sessions');
+  },
+
+  revokeSession: (sessionId: number): Promise<{ ok: boolean; revoked_current: boolean; message: string }> => {
+    return fetchJson<{ ok: boolean; revoked_current: boolean; message: string }>(`/profile/sessions/${sessionId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  logoutAllSessions: (include_current: boolean = true): Promise<{ ok: boolean; revoked_count: number; logged_out_current: boolean; message: string }> => {
+    return fetchJson<{ ok: boolean; revoked_count: number; logged_out_current: boolean; message: string }>('/profile/sessions/logout-all', {
+      method: 'POST',
+      body: JSON.stringify({ include_current }),
+    });
+  },
+
+  getUserPreferences: (): Promise<UserPreferences> => {
+    return fetchJson<UserPreferences>('/profile/preferences');
+  },
+
+  updateUserPreferences: (prefs: Omit<UserPreferences, 'updated_at'>): Promise<UserPreferences> => {
+    return fetchJson<UserPreferences>('/profile/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(prefs),
+    });
+  },
+
+  getAccountActivity: (params?: {
+    page?: number;
+    page_size?: number;
+    category?: string;
+    event_type?: string;
+    search?: string;
+  }): Promise<AccountActivityResponse> => {
+    const q = new URLSearchParams();
+    if (params?.page) q.set('page', String(params.page));
+    if (params?.page_size) q.set('page_size', String(params.page_size));
+    if (params?.category && params.category !== 'all') q.set('category', params.category);
+    if (params?.event_type && params.event_type !== 'all') q.set('event_type', params.event_type);
+    if (params?.search) q.set('search', params.search);
+    const qs = q.toString();
+    return fetchJson<AccountActivityResponse>(`/profile/activity${qs ? `?${qs}` : ''}`);
+  },
+
+  deleteAccount: (params: { confirmation_text: string; current_password?: string }): Promise<{ ok: boolean; message: string }> => {
+    return fetchJson<{ ok: boolean; message: string }>('/profile/delete-account', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
   },
 };

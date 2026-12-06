@@ -78,6 +78,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     { label: 'Duplicate Manager', tab: 'duplicates', icon: Folder },
     { label: 'Knowledge Graph', tab: 'graph', icon: Sparkles },
     { label: 'Cloud Synchronization', tab: 'sync', icon: Folder },
+    { label: 'Profile & Account Settings', tab: 'profile', icon: Sparkles },
   ];
 
   return (
